@@ -7,11 +7,12 @@ import { UsuariosModule } from '../usuarios/usuarios.module';
 import { TraspasoEstadosService } from './traspaso-estados.service';
 import { ProductosGestionService } from './productos-gestion.service';
 import { ProductosGestionController } from './productos-gestion.controller';
+import { KardexDocumentoService } from './kardex-documento.service';
 
 @Module({
   imports: [TypeOrmModule.forFeature([Producto]), UsuariosModule],
   controllers: [ProductosGestionController, ProductosController],
-  providers: [ProductosService, TraspasoEstadosService, ProductosGestionService],
+  providers: [ProductosService, TraspasoEstadosService, ProductosGestionService, KardexDocumentoService],
   // Ventas y créditos lo usan para marcar como vendido lo que salió de un traspaso
   exports: [TraspasoEstadosService, ProductosService],
 })

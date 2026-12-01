@@ -45,6 +45,17 @@ export class ClientesController {
     return this.clientesService.updateExtension(cod_cli, dto, cod_emp, cod_usu);
   }
 
+  // Volumen de consumo mes a mes (meses: 6, 12, 24 o 0 = desde la primera compra)
+  @Get(':cod_cli/consumo')
+  getConsumo(
+    @Param('cod_cli', ParseIntPipe) cod_cli: number,
+    @Query('meses') meses: string,
+    @CodEmp() cod_emp: string,
+  ) {
+    const n = meses === undefined || meses === '' ? 12 : Number(meses);
+    return this.clientesService.getConsumo(cod_cli, cod_emp, Number.isFinite(n) && n >= 0 ? Math.floor(n) : 12);
+  }
+
   @Get(':cod_cli/historial-compras')
   getHistorialCompras(@Param('cod_cli', ParseIntPipe) cod_cli: number, @CodEmp() cod_emp: string) {
     return this.clientesService.getHistorialCompras(cod_cli, cod_emp);

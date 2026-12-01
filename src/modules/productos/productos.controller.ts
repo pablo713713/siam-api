@@ -6,6 +6,8 @@ import { TraspasoAlmacenDto } from './dto/traspaso-almacen.dto';
 import { IngresoMercaderiaDto } from './dto/ingreso-mercaderia.dto';
 import { HistorialTraspasosDto } from './dto/historial-traspasos.dto';
 import { DevolucionTraspasoDto } from './dto/devolucion-traspaso.dto';
+import { DocumentoKardexDto } from './dto/documento-kardex.dto';
+import { KardexDocumentoService } from './kardex-documento.service';
 import { CodEmp } from 'src/modules/auth/decorators/cod-emp.decorator';
 import { JwtPayload } from 'src/modules/auth/interfaces/jwt-payload.interface';
 import { Roles } from 'src/modules/auth/decorators/roles.decorator';
@@ -13,7 +15,16 @@ import { usuarioDelToken } from 'src/modules/auth/utils/usuario-del-token';
 
 @Controller('productos')
 export class ProductosController {
-  constructor(private readonly productosService: ProductosService) {}
+  constructor(
+    private readonly productosService: ProductosService,
+    private readonly kardexDocumento: KardexDocumentoService,
+  ) {}
+
+  // Detalle de un movimiento del kardex (venta, crédito, remisión, inventario)
+  @Get('kardex/documento')
+  getDocumentoKardex(@Query() dto: DocumentoKardexDto, @CodEmp() cod_emp: string) {
+    return this.kardexDocumento.obtener(dto.tipo, dto.codigo, cod_emp);
+  }
 
   @Get('almacenes-disponibles')
   async getAlmacenesDisponibles() {
