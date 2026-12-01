@@ -214,6 +214,106 @@ export class ClientesService {
     return guardada;
   }
 
+  /**
+   * Volumen de consumo del cliente mes a mes (contado + crédito, menos
+   * devoluciones), calculado en el momento desde las ventas y créditos.
+   * meses = 0: desde su primera compra (máximo 60 meses).
+   */
+  async getConsumo(cod_cli: number, cod_emp: string, meses = 12) {
+    await this.asegurarClienteDeEmpresa(cod_cli, cod_emp);
+    const db = this.clienteRepository.manager;
+
+    const rango: { primera: Date | null; ultima: Date | null }[] = await db.query(`
+      SELECT MIN(f) as primera, MAX(f) as ultima FROM (
+        SELECT v.FECHA as f FROM VENTA v WHERE v.COD_CLI = @0 AND v.ESTADO IN ('C', 'D')
+        UNION ALL
+        SELECT c.FEC_INICIO FROM CREDITO c WHERE c.COD_CLI = @0
+      ) x
+    `, [cod_cli]);
+    const primera = rango[0]?.primera ? new Date(rango[0].primera) : null;
+    const ultima = rango[0]?.ultima ? new Date(rango[0].ultima) : null;
+
+    const hoy = new Date();
+    const finMes = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
+    let n = meses > 0 ? Math.min(meses, 60) : 12;
+    if (meses === 0 && primera) {
+      n = Math.min(60, (finMes.getFullYear() - primera.getFullYear()) * 12 + finMes.getMonth() - primera.getMonth() + 1);
+    }
+    n = Math.max(1, n);
+    const desde = new Date(finMes.getFullYear(), finMes.getMonth() - (n - 1), 1);
+
+    type Fila = { y: number; m: number; total: number; n?: number; unidades?: number };
+    const porMes = async (sql: string): Promise<Fila[]> => db.query(sql, [cod_cli, desde]);
+    const [contado, devContado, credito, devCredito, uniContado, uniCredito] = await Promise.all([
+      porMes(`SELECT YEAR(v.FECHA) y, MONTH(v.FECHA) m, SUM(v.TOTAL) total, COUNT(*) n
+              FROM VENTA v WHERE v.COD_CLI = @0 AND v.ESTADO IN ('C', 'D') AND v.FECHA >= @1
+              GROUP BY YEAR(v.FECHA), MONTH(v.FECHA)`),
+      porMes(`SELECT YEAR(v.FECHA) y, MONTH(v.FECHA) m, SUM(dd.TOTAL) total, SUM(dd.CANTIDAD) unidades
+              FROM DET_DEVOLUCION dd INNER JOIN VENTA v ON v.COD_VENTA = dd.COD_VENTA
+              WHERE v.COD_CLI = @0 AND v.ESTADO IN ('C', 'D') AND v.FECHA >= @1
+              GROUP BY YEAR(v.FECHA), MONTH(v.FECHA)`),
+      porMes(`SELECT YEAR(c.FEC_INICIO) y, MONTH(c.FEC_INICIO) m, SUM(c.TOTAL) total, COUNT(*) n
+              FROM CREDITO c WHERE c.COD_CLI = @0 AND c.FEC_INICIO >= @1
+              GROUP BY YEAR(c.FEC_INICIO), MONTH(c.FEC_INICIO)`),
+      porMes(`SELECT YEAR(c.FEC_INICIO) y, MONTH(c.FEC_INICIO) m, SUM(ddc.TOTAL) total, SUM(ddc.CANTIDAD) unidades
+              FROM DET_DEVOLUCION_CREDITO ddc INNER JOIN CREDITO c ON c.COD_CRE = ddc.COD_CRE
+              WHERE c.COD_CLI = @0 AND c.FEC_INICIO >= @1
+              GROUP BY YEAR(c.FEC_INICIO), MONTH(c.FEC_INICIO)`),
+      porMes(`SELECT YEAR(v.FECHA) y, MONTH(v.FECHA) m, SUM(dv.CANTIDAD) unidades, 0 total
+              FROM DET_VENTA dv INNER JOIN VENTA v ON v.COD_VENTA = dv.COD_VENTA
+              WHERE v.COD_CLI = @0 AND v.ESTADO IN ('C', 'D') AND v.FECHA >= @1
+              GROUP BY YEAR(v.FECHA), MONTH(v.FECHA)`),
+      porMes(`SELECT YEAR(c.FEC_INICIO) y, MONTH(c.FEC_INICIO) m, SUM(dc.CANTIDAD) unidades, 0 total
+              FROM DET_CREDITO dc INNER JOIN CREDITO c ON c.COD_CRE = dc.COD_CRE
+              WHERE c.COD_CLI = @0 AND c.FEC_INICIO >= @1
+              GROUP BY YEAR(c.FEC_INICIO), MONTH(c.FEC_INICIO)`),
+    ]);
+
+    const buscar = (lista: Fila[], y: number, m: number) => lista.find((f) => Number(f.y) === y && Number(f.m) === m);
+    const r2 = (x: number) => Math.round(x * 100) / 100;
+    const MESES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+
+    const serie = Array.from({ length: n }, (_, i) => {
+      const d = new Date(desde.getFullYear(), desde.getMonth() + i, 1);
+      const y = d.getFullYear();
+      const m = d.getMonth() + 1;
+      const cont = Number(buscar(contado, y, m)?.total ?? 0) - Number(buscar(devContado, y, m)?.total ?? 0);
+      const cred = Number(buscar(credito, y, m)?.total ?? 0) - Number(buscar(devCredito, y, m)?.total ?? 0);
+      const unidades =
+        Number(buscar(uniContado, y, m)?.unidades ?? 0) - Number(buscar(devContado, y, m)?.unidades ?? 0) +
+        Number(buscar(uniCredito, y, m)?.unidades ?? 0) - Number(buscar(devCredito, y, m)?.unidades ?? 0);
+      return {
+        periodo: `${y}-${String(m).padStart(2, '0')}`,
+        etiqueta: `${MESES[m - 1]} ${String(y).slice(2)}`,
+        contado: r2(Math.max(0, cont)),
+        credito: r2(Math.max(0, cred)),
+        total: r2(Math.max(0, cont) + Math.max(0, cred)),
+        compras: Number(buscar(contado, y, m)?.n ?? 0) + Number(buscar(credito, y, m)?.n ?? 0),
+        unidades: Math.max(0, unidades),
+      };
+    });
+
+    const total = r2(serie.reduce((s, x) => s + x.total, 0));
+    const compras = serie.reduce((s, x) => s + x.compras, 0);
+    const mejor = serie.reduce((a, b) => (b.total > a.total ? b : a), serie[0]);
+    return {
+      cod_cli,
+      desde: desde.toISOString().slice(0, 10),
+      meses: n,
+      serie,
+      resumen: {
+        total,
+        compras,
+        unidades: serie.reduce((s, x) => s + x.unidades, 0),
+        promedioMensual: r2(total / n),
+        ticketPromedio: compras ? r2(total / compras) : 0,
+        mejorMes: mejor && mejor.total > 0 ? { etiqueta: mejor.etiqueta, total: mejor.total } : null,
+        primeraCompra: primera ? primera.toISOString() : null,
+        ultimaCompra: ultima ? ultima.toISOString() : null,
+      },
+    };
+  }
+
   async getHistorialCompras(cod_cli: number, cod_emp: string) {
     await this.asegurarClienteDeEmpresa(cod_cli, cod_emp);
     const cliente = await this.clienteRepository.findOne({
