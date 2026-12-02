@@ -16,19 +16,10 @@ import { TraspasoEstadosService } from './traspaso-estados.service';
 import { UsuariosService, Firmante } from '../usuarios/usuarios.service';
 import { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 
-export const ALMACENES_AUTORIZADOS_MAC = [
-  '00011', // MOTOR ZONE (Principal)
-  '00005', // ALMACEN II
-  '00006', // ALMACEN III
-  '00007', // ALMACEN IV
-  '00010', // ALMACEN 2H
-  '00012', // DPTO MOTOR ZONE (DEPOSITO M.Z.)
-  '00013', // ROD ZONE
-  '00014', // DEPTO ROD ZONE (DEPOSITO ROD ZONE)
-];
-
-// Almacén principal: único desde el que se puede vender
-export const COD_SUC_PRINCIPAL = '00011'; // MOTOR ZONE
+// Las constantes viven en almacenes.constants (se re-exportan por compatibilidad)
+import { ALMACENES_AUTORIZADOS_MAC, COD_SUC_PRINCIPAL } from '../almacenes/almacenes.constants';
+import { AlmacenConfigService } from '../almacenes/almacen-config.service';
+export { ALMACENES_AUTORIZADOS_MAC, COD_SUC_PRINCIPAL };
 
 // Almacenes que están DENTRO de la tienda (incluye al principal).
 // Define el tipo de traspaso y quién firma. Ampliar cuando se registren más.
@@ -41,7 +32,16 @@ export const ALMACENES_TIENDA = [
 export const ROL_ENCARGADO_ALMACEN = 'Encargado de Almacen';
 const ROLES_PUEDEN_TRASPASAR = [ROL_ENCARGADO_ALMACEN, 'Administrador'];
 
-export type TipoTraspaso = 'INGRESO_TIENDA' | 'SALIDA_VENTA' | 'ENTRE_ALMACENES' | 'DEVOLUCION';
+export type TipoTraspaso = 'INGRESO_TIENDA' | 'SALIDA_VENTA' | 'ENTRE_ALMACENES' | 'DEVOLUCION' | 'EXTERNO';
+
+/**
+ * Modalidad que elige el encargado (la configura el Administrador por almacén):
+ *  - INTERNO: los dos almacenes están en el mismo lugar. Tipos de arriba, firmas de siempre.
+ *  - EXTERNO: el origen está en otra ubicación; llega en camión con una hoja firmada.
+ *             Lo registra y firma solo el encargado del almacén de DESTINO. Tipo EXTERNO,
+ *             sin devolución (si algo vuelve, es otro traspaso externo al revés).
+ */
+export type ModalidadTraspaso = 'INTERNO' | 'EXTERNO';
 
 /**
  * Tipo de traspaso según origen y destino (lo decide el sistema):
@@ -87,6 +87,7 @@ export class ProductosService {
     private readonly dataSource: DataSource,
     private readonly usuariosService: UsuariosService,
     private readonly traspasoEstados: TraspasoEstadosService,
+    private readonly almacenConfig: AlmacenConfigService,
   ) {}
 
   async search(searchDto: SearchProductoDto, cod_emp: string) {
@@ -420,9 +421,6 @@ export class ProductosService {
     throw new NotFoundException(`El producto con ID ${id} no existe.`);
   }
 
-    const almacenes = ['00004', '00005', '00006', '00007', '00010', '00011'];
-    const codigos = almacenes.map((c) => `'${c}'`).join(',');
-
     const stock = await this.dataSource.query(`
       SELECT
         s.COD_SUC     as codSuc,
@@ -448,9 +446,9 @@ export class ProductosService {
       ) ultimaVenta
       WHERE pp.ID_PRO = @0
         AND pp.BAJA = 'N'
-        AND s.COD_SUC IN (${codigos})
+        AND s.COD_EMP = @1                 -- todos los almacenes de la empresa
       ORDER BY pp.ID_FAB ASC, ISNULL(spp.CANTIDAD, 0) DESC
-    `, [id]);
+    `, [id, cod_emp]);
 
     const hoy = new Date();
 
@@ -904,20 +902,14 @@ ${unionRegistro}
   // ─────────────────────────────────────────
   // Almacenes disponibles autorizados (Empresa MAC)
   // ─────────────────────────────────────────
-  async getAlmacenesDisponibles() {
-    const codigos = ALMACENES_AUTORIZADOS_MAC.map((c) => `'${c}'`).join(',');
-    const almacenes = await this.dataSource.query(`
-      SELECT
-        s.COD_SUC as codSuc,
-        s.NOM_SUC as nomSuc,
-        s.COD_EMP as codEmp,
-        e.NOM_EMP as nomEmp
-      FROM SUCURSAL s
-      LEFT JOIN EMPRESA e ON e.COD_EMP = s.COD_EMP
-      WHERE s.COD_SUC IN (${codigos})
-      ORDER BY CASE WHEN s.COD_SUC = '00011' THEN 0 ELSE 1 END, s.NOM_SUC ASC
-    `);
-    return almacenes;
+  // Almacenes de la empresa habilitados para algún traspaso (interno o externo)
+  async getAlmacenesDisponibles(cod_emp: string) {
+    const [interno, externo] = await Promise.all([
+      this.almacenConfig.habilitados(cod_emp, 'TRASPASO_INTERNO'),
+      this.almacenConfig.habilitados(cod_emp, 'TRASPASO_EXTERNO'),
+    ]);
+    const unidos = new Map([...interno, ...externo].map((a) => [a.codSuc.trim(), a]));
+    return [...unidos.values()];
   }
 
   // ─────────────────────────────────────────
@@ -941,6 +933,8 @@ ${unionRegistro}
     },
   ) {
     const { cod_suc_ori, cod_suc_des, items, cod_usu, cod_usu_recibe, obs } = mov;
+    const sucOri = await queryRunner.query(`SELECT NOM_SUC as nom FROM SUCURSAL WHERE COD_SUC = @0`, [cod_suc_ori]);
+    const nomOri: string = sucOri[0]?.nom ?? cod_suc_ori;
 
     // 1. Validar stock y recopilar datos de cada ítem
     const itemsValidados: {
@@ -964,8 +958,12 @@ ${unionRegistro}
 
       const disponible = stockOrigen.length > 0 ? Number(stockOrigen[0].cantidad) : 0;
       if (disponible < item.cantidad) {
+        const cod = stockOrigen[0]?.COD_FAB
+          ?? (await queryRunner.query(`SELECT COD_FAB FROM PROV_PRO WHERE ID_FAB = @0`, [item.id_fab]))[0]?.COD_FAB
+          ?? `ID_FAB ${item.id_fab}`;
         throw new BadRequestException(
-          `Stock insuficiente en almacén de origen (${cod_suc_ori}) para ID_FAB ${item.id_fab}. Disponible: ${disponible}, Solicitado: ${item.cantidad}`,
+          `Stock insuficiente de ${cod} en ${nomOri}: según el sistema hay ${disponible} y se quieren traspasar ${item.cantidad}. `
+          + 'Corrija primero el stock del almacén de origen.',
         );
       }
 
@@ -1143,19 +1141,23 @@ ${unionRegistro}
 
   // Contexto para la pantalla de traspasos: almacenes de origen del usuario
   // (los que tiene asignados), destinos posibles y almacenes de la tienda.
+  // Los combos solo muestran almacenes con la modalidad marcada por el Administrador.
+  //  - interno: origen = mis almacenes con interno; destino = almacenes con interno.
+  //  - externo: destino = mis almacenes con externo (yo recibo); origen = almacenes con externo.
   async getContextoTraspaso(usuario: JwtPayload) {
-    const origenes = await this.getAlmacenesAsignados(usuario.cod_usu);
-    const codigos = ALMACENES_AUTORIZADOS_MAC.map((c) => `'${c}'`).join(',');
-    const destinos = await this.dataSource.query(`
-      SELECT COD_SUC as codSuc, NOM_SUC as nomSuc
-      FROM SUCURSAL
-      WHERE COD_SUC IN (${codigos})
-      ORDER BY CASE WHEN COD_SUC = '${COD_SUC_PRINCIPAL}' THEN 0 ELSE 1 END, NOM_SUC ASC
-    `);
+    const asignados = new Set((await this.getAlmacenesAsignados(usuario.cod_usu)).map((a) => a.codSuc.trim()));
+    const [interno, externo] = await Promise.all([
+      this.almacenConfig.habilitados(usuario.cod_emp, 'TRASPASO_INTERNO'),
+      this.almacenConfig.habilitados(usuario.cod_emp, 'TRASPASO_EXTERNO'),
+    ]);
+    const mios = (lista: { codSuc: string; nomSuc: string }[]) => lista.filter((a) => asignados.has(a.codSuc.trim()));
     return {
       puedeTraspasar: (usuario.roles ?? []).some((r) => ROLES_PUEDEN_TRASPASAR.includes(r)),
-      origenes: origenes.filter((o) => ALMACENES_AUTORIZADOS_MAC.includes(o.codSuc)),
-      destinos,
+      // Compatibilidad: origenes/destinos = traspaso interno
+      origenes: mios(interno),
+      destinos: interno,
+      interno: { origenes: mios(interno), destinos: interno },
+      externo: { origenes: externo, destinos: mios(externo) },
       almacenPrincipal: COD_SUC_PRINCIPAL,
       almacenesTienda: ALMACENES_TIENDA,
     };
@@ -1174,7 +1176,11 @@ ${unionRegistro}
 
   async registrarTraspasoAlmacenes(dto: TraspasoAlmacenDto, encargado: JwtPayload, cod_emp: string) {
     const { cod_suc_ori, obs, items } = dto;
-    const cod_suc_des = dto.cod_suc_des || COD_SUC_PRINCIPAL; // Destino por defecto: MOTOR ZONE
+    const modalidad: ModalidadTraspaso = dto.modalidad ?? 'INTERNO';
+    if (modalidad === 'EXTERNO' && !dto.cod_suc_des) {
+      throw new BadRequestException('Seleccione el almacén de destino (el suyo, que recibe la mercadería).');
+    }
+    const cod_suc_des = dto.cod_suc_des || COD_SUC_PRINCIPAL; // Interno: destino por defecto MOTOR ZONE
 
     // 1. Quien registra y autoriza es el usuario autenticado
     const cod_usu_encargado = encargado?.cod_usu;
@@ -1185,23 +1191,53 @@ ${unionRegistro}
       throw new ForbiddenException(`Solo un usuario con rol "${ROL_ENCARGADO_ALMACEN}" puede registrar traspasos.`);
     }
 
-    // 2. El origen solo puede ser un almacén asignado al encargado
-    const asignados = (await this.getAlmacenesAsignados(cod_usu_encargado)).map((a) => a.codSuc);
-    if (!asignados.includes(cod_suc_ori)) {
+    if (cod_suc_ori === cod_suc_des) {
+      throw new BadRequestException('El almacén de origen y destino no pueden ser el mismo.');
+    }
+
+    // 2. Los dos almacenes deben tener marcada la modalidad (Administración → Almacenes)
+    const habilitados = await this.almacenConfig.codigos(
+      cod_emp, modalidad === 'EXTERNO' ? 'TRASPASO_EXTERNO' : 'TRASPASO_INTERNO',
+    );
+    const etiqueta = modalidad === 'EXTERNO' ? 'traspaso externo' : 'traspaso interno';
+    for (const [rol, cod] of [['origen', cod_suc_ori], ['destino', cod_suc_des]] as const) {
+      if (!habilitados.includes(cod)) {
+        throw new BadRequestException(`El almacén de ${rol} ${cod} no está habilitado para ${etiqueta}.`);
+      }
+    }
+
+    // 3. Interno: el origen debe ser un almacén del encargado (entrega él).
+    //    Externo: el destino debe ser un almacén del encargado (recibe él).
+    const asignados = (await this.getAlmacenesAsignados(cod_usu_encargado)).map((a) => a.codSuc.trim());
+    if (modalidad === 'EXTERNO') {
+      if (!asignados.includes(cod_suc_des)) {
+        throw new ForbiddenException(
+          `No tiene asignado el almacén de destino ${cod_suc_des}; solo puede registrar lo que llega a sus almacenes.`,
+        );
+      }
+    } else if (!asignados.includes(cod_suc_ori)) {
       throw new ForbiddenException(
         `No tiene asignado el almacén de origen ${cod_suc_ori}; solo puede traspasar desde sus almacenes.`,
       );
     }
 
-    // 3. Tipo de traspaso y firma (siempre obligatoria)
-    const tipo = calcularTipoTraspaso(cod_suc_ori, cod_suc_des, dto.reposicion === true);
+    // 4. Tipo de traspaso y firma (siempre obligatoria)
+    const tipo: TipoTraspaso = modalidad === 'EXTERNO'
+      ? 'EXTERNO'
+      : calcularTipoTraspaso(cod_suc_ori, cod_suc_des, dto.reposicion === true);
     if (!dto.password_firma) {
       throw new BadRequestException('Debe firmar el traspaso ingresando la contraseña.');
     }
 
     let firmante: Firmante;
     let encargadoFirma: Firmante | null = null;
-    if (tipo === 'SALIDA_VENTA') {
+    if (tipo === 'EXTERNO') {
+      // Externo: el encargado de origen no está; vale su hoja firmada.
+      // Firma solo el encargado del almacén de destino, que recibió la mercadería.
+      firmante = await this.usuariosService.verificarFirma(
+        cod_usu_encargado, dto.password_firma, cod_emp, null,
+      );
+    } else if (tipo === 'SALIDA_VENTA') {
       // Salida a venta: doble firma.
       // Paso 1: el encargado que entrega confirma con su contraseña.
       if (!dto.password_encargado) {
@@ -1234,22 +1270,6 @@ ${unionRegistro}
     // Firmaron encargado y vendedor: la salida queda concluida (el almacén no
     // sigue la venta). Solo cambia si después se registra una devolución.
     const estadoFirma = 'COMPLETADO';
-
-    if (!ALMACENES_AUTORIZADOS_MAC.includes(cod_suc_ori)) {
-      throw new BadRequestException(
-        `El almacén de origen ${cod_suc_ori} no está autorizado para movimientos.`,
-      );
-    }
-    if (!ALMACENES_AUTORIZADOS_MAC.includes(cod_suc_des)) {
-      throw new BadRequestException(
-        `El almacén de destino ${cod_suc_des} no está autorizado para movimientos.`,
-      );
-    }
-    if (cod_suc_ori === cod_suc_des) {
-      throw new BadRequestException(
-        'El almacén de origen y destino no pueden ser el mismo.',
-      );
-    }
 
     const queryRunner = this.dataSource.createQueryRunner();
     await queryRunner.connect();
@@ -1292,7 +1312,10 @@ ${unionRegistro}
       await queryRunner.commitTransaction();
 
       return {
-        message: 'Traspaso de mercadería registrado exitosamente',
+        message: tipo === 'EXTERNO'
+          ? 'Traspaso externo registrado: la mercadería ingresó a su almacén'
+          : 'Traspaso de mercadería registrado exitosamente',
+        modalidad,
         codRemSalida: codRemS,
         codRemEntrada: codRemE,
         origen: cod_suc_ori,
@@ -1323,10 +1346,10 @@ ${unionRegistro}
   // ─────────────────────────────────────────
   // Actualización de mercadería (Ingreso de stock)
   // ─────────────────────────────────────────
-  async registrarIngresoMercaderia(dto: IngresoMercaderiaDto) {
+  async registrarIngresoMercaderia(dto: IngresoMercaderiaDto, cod_emp: string) {
     const { cod_suc, cod_usu, obs, items } = dto;
 
-    if (!ALMACENES_AUTORIZADOS_MAC.includes(cod_suc)) {
+    if (!(await this.getAlmacenesDisponibles(cod_emp)).some((a) => a.codSuc.trim() === cod_suc)) {
       throw new BadRequestException(
         `El almacén ${cod_suc} no está autorizado para ingreso de mercadería.`,
       );

@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
-import { ALMACENES_AUTORIZADOS_MAC } from '../productos/productos.service';
+import { AlmacenConfigService } from './almacen-config.service';
 
 export const ROL_KARDEX = 'Acceso al Kardex';
 
@@ -29,7 +29,10 @@ export class KardexAccesoService {
   private readonly logger = new Logger(KardexAccesoService.name);
   private tablaLista = false;
 
-  constructor(private readonly dataSource: DataSource) {}
+  constructor(
+    private readonly dataSource: DataSource,
+    private readonly config: AlmacenConfigService,
+  ) {}
 
   async tablaDisponible(): Promise<boolean> {
     if (this.tablaLista) return true;
@@ -44,39 +47,22 @@ export class KardexAccesoService {
     return this.tablaLista;
   }
 
-  private async sucursales(codigos: string[]): Promise<AlmacenKardex[]> {
-    if (codigos.length === 0) return [];
-    const ph = codigos.map((_, i) => `@${i}`).join(', ');
-    return this.dataSource.query<AlmacenKardex[]>(
-      `
-      SELECT COD_SUC as codSuc, NOM_SUC as nomSuc
-      FROM SUCURSAL
-      WHERE COD_SUC IN (${ph})
-      ORDER BY CASE WHEN COD_SUC = '00011' THEN 0 ELSE 1 END, NOM_SUC ASC
-    `,
-      codigos,
-    );
-  }
-
-  /** Almacenes asignados a un usuario (sin considerar si es Administrador). */
-  async asignados(cod_usu: string): Promise<AlmacenKardex[]> {
+  /** Almacenes asignados a un usuario que siguen con el kardex habilitado en su empresa. */
+  async asignados(cod_usu: string, cod_emp: string): Promise<AlmacenKardex[]> {
     if (!(await this.tablaDisponible())) return [];
     const filas = await this.dataSource.query<{ codSuc: string }[]>(
       `SELECT cod_suc as codSuc FROM SISTEMA_USUARIO_KARDEX WHERE cod_usu = @0 AND activo = 1`,
       [cod_usu],
     );
-    const habilitados = filas
-      .map((f) => f.codSuc.trim())
-      .filter((c) => ALMACENES_AUTORIZADOS_MAC.includes(c));
-    return this.sucursales(habilitados);
+    const asignados = new Set(filas.map((f) => f.codSuc.trim()));
+    return (await this.config.habilitados(cod_emp, 'KARDEX')).filter((a) => asignados.has(a.codSuc.trim()));
   }
 
-  /** Almacenes cuyo kardex puede ver el usuario en sesión. */
+  /** Almacenes cuyo kardex puede ver el usuario en sesión (solo de su empresa). */
   async permitidos(user: JwtPayload): Promise<AlmacenKardex[]> {
-    if (user.roles?.includes('Administrador'))
-      return this.sucursales([...ALMACENES_AUTORIZADOS_MAC]);
+    if (user.roles?.includes('Administrador')) return this.config.habilitados(user.cod_emp, 'KARDEX');
     if (!user.roles?.includes(ROL_KARDEX)) return [];
-    return this.asignados(user.cod_usu);
+    return this.asignados(user.cod_usu, user.cod_emp);
   }
 
   /** Lanza 403 si el usuario no puede ver el kardex de ese almacén. */
@@ -92,15 +78,16 @@ export class KardexAccesoService {
   async asignar(
     cod_usu: string,
     cod_suc: string,
+    cod_emp: string,
   ): Promise<{ message: string }> {
     if (!(await this.tablaDisponible())) {
       throw new BadRequestException(
         'Falta ejecutar el bloque 13 del script de base de datos (SISTEMA_USUARIO_KARDEX).',
       );
     }
-    if (!ALMACENES_AUTORIZADOS_MAC.includes(cod_suc)) {
+    if (!(await this.config.codigos(cod_emp, 'KARDEX')).includes(cod_suc)) {
       throw new BadRequestException(
-        'Ese almacén no está habilitado en el sistema.',
+        'Ese almacén no tiene el kardex habilitado (Administración → Almacenes).',
       );
     }
     const usuario = await this.dataSource.query<{ c: string }[]>(

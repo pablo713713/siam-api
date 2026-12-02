@@ -48,9 +48,10 @@ export class ProductosController {
     return this.kardexDocumento.obtener(dto.tipo, dto.codigo, cod_emp);
   }
 
+  // Almacenes de la empresa habilitados para traspasos (interno o externo)
   @Get('almacenes-disponibles')
-  async getAlmacenesDisponibles() {
-    return this.productosService.getAlmacenesDisponibles();
+  async getAlmacenesDisponibles(@CodEmp() cod_emp: string) {
+    return this.productosService.getAlmacenesDisponibles(cod_emp);
   }
 
   // Almacenes de origen del usuario, destinos y almacenes de la tienda
@@ -110,7 +111,7 @@ export class ProductosController {
     @Request() req: { user: JwtPayload },
   ) {
     dto.cod_usu = usuarioDelToken(dto.cod_usu, req.user.cod_usu);
-    return this.productosService.registrarIngresoMercaderia(dto);
+    return this.productosService.registrarIngresoMercaderia(dto, req.user.cod_emp);
   }
 
   @Get('search')
