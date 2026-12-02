@@ -12,6 +12,8 @@ import { calcularCupo, CupoCredito, SQL_LIMITE_EFECTIVO } from './credito-cupo';
 import { UsuariosService } from '../usuarios/usuarios.service';
 import { AuditoriaService } from '../auditoria/auditoria.service';
 import { validarPreciosMinimos } from '../ventas/precio-minimo';
+import { PagosQrService } from '../pagos-qr/pagos-qr.service';
+import type { PagoDto } from '../pagos-qr/dto/pago.dto';
 import {
   asegurarTablaRegistro, FilaRegistroDevolucion, guardarRegistroDevolucion, listarRegistroDevoluciones,
 } from '../devoluciones/registro-devolucion';
@@ -26,6 +28,7 @@ export class CreditosService {
     private readonly traspasoEstados: TraspasoEstadosService,
     private readonly usuariosService: UsuariosService,
     private readonly auditoria: AuditoriaService,
+    private readonly pagosQr: PagosQrService,
   ) {}
 
   // ─────────────────────────────────────────
@@ -630,6 +633,10 @@ export class CreditosService {
     const nuevoEstado = nuevoSaldo <= 0 ? 'C' : 'A';
     const n_pago = await this.generarNPago(cod_cre); // TODO: confirmar formato real de N_PAGO con datos legacy
 
+    // Pago por QR: firma el dueño de la cuenta antes de registrar nada
+    const cuentaQr = await this.pagosQr.verificarCuenta(dto.pago, cod_emp);
+    const tipoPago = dto.pago ? (cuentaQr ? 'QR' : 'EFECTIVO') : (dto.tipoPago ?? 'EFECTIVO');
+
     const queryRunner = this.dataSource.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();
@@ -641,17 +648,28 @@ export class CreditosService {
         ) VALUES (
           @0, @1, @2, @3, @4, @5, @6, 'A', @4, @7
         )
-      `, [cod_cre, n_pago, dto.monto, nuevoSaldo, new Date(), cod_usu, dto.obs ?? '', dto.tipoPago ?? 'EFECTIVO']);
+      `, [cod_cre, n_pago, dto.monto, nuevoSaldo, new Date(), cod_usu, dto.obs ?? '', tipoPago]);
 
       await queryRunner.query(`
         UPDATE CREDITO SET SALDO = @0, ESTADO = @1 WHERE COD_CRE = @2
       `, [nuevoSaldo, nuevoEstado, cod_cre]);
 
+      if (cuentaQr) {
+        await this.pagosQr.registrar(queryRunner, {
+          cod_emp, tipo: 'PAGO_CREDITO', documento: cod_cre, n_pago, monto: Number(dto.monto),
+          cuenta: cuentaQr, cod_usu_registra: cod_usu,
+        });
+      }
+
       await this.auditoria.registrar({
         cod_usu, modulo: 'PAGO', accion: 'PAGAR', documento: cod_cre,
-        descripcion: `Pago de Bs ${Number(dto.monto).toFixed(2)} al crédito ${cod_cre}: saldo Bs ${saldoActual.toFixed(2)} → Bs ${nuevoSaldo.toFixed(2)}`,
+        descripcion: `Pago de Bs ${Number(dto.monto).toFixed(2)} al crédito ${cod_cre}: saldo Bs ${saldoActual.toFixed(2)} → Bs ${nuevoSaldo.toFixed(2)}`
+          + this.pagosQr.sufijoAuditoria(cuentaQr),
         antes: { saldo: saldoActual },
-        despues: { saldo: nuevoSaldo, estado: nuevoEstado, monto: dto.monto, n_pago, tipoPago: dto.tipoPago ?? 'EFECTIVO' },
+        despues: {
+          saldo: nuevoSaldo, estado: nuevoEstado, monto: dto.monto, n_pago, tipoPago,
+          ...(cuentaQr ? { cuentaQr: cuentaQr.cod_usu, nombreCuentaQr: cuentaQr.nombreCompleto } : {}),
+        },
       }, queryRunner);
 
       await queryRunner.commitTransaction();
@@ -734,7 +752,7 @@ export class CreditosService {
       devoluciones: await listarRegistroDevoluciones(this.dataSource, 'CREDITO', cod_cre),
     };
   }
-    async pagoMultiple(cod_cli: number, codCreList: string[], cod_emp: string, cod_usu: string) {
+    async pagoMultiple(cod_cli: number, codCreList: string[], cod_emp: string, cod_usu: string, pago?: PagoDto) {
       if (!Array.isArray(codCreList) || codCreList.length === 0) {
         throw new BadRequestException('Debe seleccionar al menos un crédito');
       }
@@ -749,6 +767,9 @@ export class CreditosService {
       if (clienteEmp.length === 0 || clienteEmp[0].COD_EMP !== cod_emp) {
         throw new BadRequestException('Este cliente no pertenece a su empresa');
       }
+
+      // Pago por QR: firma el dueño de la cuenta antes de registrar nada
+      const cuentaQr = await this.pagosQr.verificarCuenta(pago, cod_emp);
 
       const queryRunner = this.dataSource.createQueryRunner();
       await queryRunner.connect();
@@ -797,7 +818,7 @@ export class CreditosService {
             ) VALUES (
               @0, @1, @2, 0, @3, @4, @5, 'A', @3, @6
             )
-          `, [cod_cre, n_pago, saldo, new Date(), cod_usu, 'Pago múltiple', 'EFECTIVO']);
+          `, [cod_cre, n_pago, saldo, new Date(), cod_usu, 'Pago múltiple', cuentaQr ? 'QR' : 'EFECTIVO']);
 
           await queryRunner.query(`
             UPDATE CREDITO SET SALDO = 0, ESTADO = 'C' WHERE COD_CRE = @0
@@ -807,10 +828,22 @@ export class CreditosService {
           detalles.push({ cod_cre, monto: saldo });
         }
 
+        if (cuentaQr) {
+          await this.pagosQr.registrar(queryRunner, {
+            cod_emp, tipo: 'PAGO_MULTIPLE', documento: String(cod_cli), monto: totalAbonado,
+            cuenta: cuentaQr, cod_usu_registra: cod_usu,
+            detalle: `Créditos: ${detalles.map((d) => `${d.cod_cre} (Bs ${d.monto.toFixed(2)})`).join(', ')}`,
+          });
+        }
+
         await this.auditoria.registrar({
           cod_usu, modulo: 'PAGO', accion: 'PAGO_MULTIPLE', documento: String(cod_cli),
-          descripcion: `Pago de Bs ${totalAbonado.toFixed(2)} que salda ${detalles.length} crédito(s) del cliente ${cod_cli}`,
-          despues: { cliente: cod_cli, totalAbonado, creditos: detalles },
+          descripcion: `Pago de Bs ${totalAbonado.toFixed(2)} que salda ${detalles.length} crédito(s) del cliente ${cod_cli}`
+            + this.pagosQr.sufijoAuditoria(cuentaQr),
+          despues: {
+            cliente: cod_cli, totalAbonado, creditos: detalles, tipoPago: cuentaQr ? 'QR' : 'EFECTIVO',
+            ...(cuentaQr ? { cuentaQr: cuentaQr.cod_usu, nombreCuentaQr: cuentaQr.nombreCompleto } : {}),
+          },
         }, queryRunner);
 
         await queryRunner.commitTransaction();

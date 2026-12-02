@@ -4,7 +4,7 @@ import {
 } from '@nestjs/common';
 import { CreditosService } from './creditos.service';
 import { CreateCreditoDto } from './dto/create-credito.dto';
-import { RegistrarPagoDto } from './dto/registrar-pago.dto';
+import { PagoMultipleDto, RegistrarPagoDto } from './dto/registrar-pago.dto';
 import { CreateDevolucionCreditoDto } from './dto/create-devolucion-credito.dto';
 import { CodEmp } from 'src/modules/auth/decorators/cod-emp.decorator';
 import { Roles } from 'src/modules/auth/decorators/roles.decorator';
@@ -82,10 +82,10 @@ export class CreditosController {
   @Post('cliente/:cod_cli/pago-multiple')
   pagoMultiple(
     @Param('cod_cli') cod_cli: number,
-    @Body('cod_cre') cod_cre: string[],
+    @Body() dto: PagoMultipleDto,
     @CurrentUser('cod_usu') cod_usu: string,
     @CodEmp() cod_emp: string,
   ) {
-    return this.creditosService.pagoMultiple(Number(cod_cli), cod_cre, cod_emp, cod_usu);
+    return this.creditosService.pagoMultiple(Number(cod_cli), dto.cod_cre, cod_emp, cod_usu, dto.pago);
   }
 }

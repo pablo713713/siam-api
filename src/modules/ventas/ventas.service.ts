@@ -11,6 +11,13 @@ import { ConfigService } from '@nestjs/config';
 import { TraspasoEstadosService } from '../productos/traspaso-estados.service';
 import { ProductosService } from '../productos/productos.service';
 import { preciosMinimos, validarPreciosMinimos } from './precio-minimo';
+import { PagosQrService } from '../pagos-qr/pagos-qr.service';
+import { UsuariosService } from '../usuarios/usuarios.service';
+import { RevisarVentaDto } from './dto/revisar-venta.dto';
+
+/** Marca de revisión en la descripción de auditoría de la venta. */
+const MARCA_REVISION = '-revisado por:';
+const ACCIONES_ALTA_VENTA = ['PREVENTA', 'CREAR'];
 
 
 const COD_SUC_MOTORZONE = '00011';
@@ -23,6 +30,8 @@ export class VentasService {
     private readonly traspasoEstados: TraspasoEstadosService,
     private readonly productosService: ProductosService,
     private readonly auditoria: AuditoriaService,
+    private readonly pagosQr: PagosQrService,
+    private readonly usuarios: UsuariosService,
   ) {}
 
   // ─────────────────────────────────────────
@@ -62,6 +71,10 @@ export class VentasService {
       dto.descuento ?? 0,
     );
 
+    // Pago por QR: firma el dueño de la cuenta QR antes de registrar nada.
+    // Si la firma falla, no se registra la venta y se puede elegir otra forma de pago.
+    const cuentaQr = await this.pagosQr.verificarCuenta(dto.pago, cod_emp);
+
     const queryRunner = this.dataSource.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();
@@ -77,11 +90,20 @@ export class VentasService {
         descuento: dto.descuento,
       });
 
+      if (cuentaQr) {
+        await this.pagosQr.registrar(queryRunner, {
+          cod_emp, tipo: 'VENTA', documento: venta.cod_venta, monto: venta.total,
+          cuenta: cuentaQr, cod_usu_registra: cod_usu,
+        });
+      }
+
       await this.auditoria.registrar({
         cod_usu, modulo: 'VENTA', accion: (dto.estado ?? 'C') === 'P' ? 'PREVENTA' : 'CREAR',
         documento: venta.cod_venta,
-        descripcion: `Venta ${venta.cod_venta} por Bs ${venta.total.toFixed(2)} (${dto.items.length} producto(s))`,
+        descripcion: `Venta ${venta.cod_venta} por Bs ${venta.total.toFixed(2)} (${dto.items.length} producto(s))`
+          + this.pagosQr.sufijoAuditoria(cuentaQr),
         despues: {
+          pago: cuentaQr ? { metodo: 'QR', cuentaQr: cuentaQr.cod_usu, nombreCuentaQr: cuentaQr.nombreCompleto } : { metodo: 'EFECTIVO' },
           cliente: dto.cod_cli, total: venta.total, estado: dto.estado ?? 'C', descuento: dto.descuento ?? 0,
           items: dto.items.map((i) => ({ id_fab: i.id_fab, cod_fab: i.cod_fab, cantidad: i.cantidad, precio: i.precio_venta })),
         },
@@ -93,6 +115,7 @@ export class VentasService {
         cod_venta: venta.cod_venta,
         total: venta.total,
         items: dto.items.length,
+        pagoQr: cuentaQr?.nombreCompleto ?? null,
         message: 'Venta registrada correctamente',
       };
     } catch (err) {
@@ -260,6 +283,7 @@ export class VentasService {
         v.TIPO_VENTA as tipoVenta,
         v.DESC_PROF as descuento,
         v.COD_USU as codUsu,
+        LTRIM(RTRIM(ISNULL(u.NOM_USU, '') + ' ' + ISNULL(u.AP_USU, ''))) as nomVendedor,
         c.NOM_CLI as nomCliente,
         c.APE_CLI as apeCliente,
         c.RAZON_SOCIAL as razonSocial
@@ -280,6 +304,7 @@ export class VentasService {
         v.TIPO_VENTA as tipoVenta,
         v.DESC_PROF as descuento,
         v.COD_USU as codUsu,
+        LTRIM(RTRIM(ISNULL(u.NOM_USU, '') + ' ' + ISNULL(u.AP_USU, ''))) as nomVendedor,
         c.NOM_CLI as nomCliente,
         c.APE_CLI as apeCliente,
         c.RAZON_SOCIAL as razonSocial
@@ -307,6 +332,10 @@ export class VentasService {
     `, countParams);
 
     const total = Number(countResult[0]?.total ?? 0);
+
+    // Ventas cobradas por QR: nombre de la cuenta (Confirmar venta las pinta de amarillo)
+    const cuentas = await this.pagosQr.cuentasPorDocumento('VENTA', ventas.map((v: any) => String(v.codVenta).trim()));
+    for (const v of ventas) v.pagoQr = cuentas.get(String(v.codVenta).trim()) ?? null;
 
     return {
       data: ventas,
@@ -344,6 +373,7 @@ export class VentasService {
       v.DESC_PROF  as descuento,
       v.OBS        as obs,
       v.COD_USU    as codUsu,
+      LTRIM(RTRIM(ISNULL(u.NOM_USU, '') + ' ' + ISNULL(u.AP_USU, ''))) as nomVendedor,
       c.cod_cli    as codCli,
       c.NOM_CLI    as nomCliente,
       c.APE_CLI    as apeCliente,
@@ -402,7 +432,68 @@ export class VentasService {
         for (const it of items) it.precioMinimo = 0; // sin dólar paralelo: no se puede calcular
       }
     }
-    return { ...venta[0], items, devoluciones };
+    const cuentas = await this.pagosQr.cuentasPorDocumento('VENTA', [cod_venta]);
+    const revisadoPor = await this.revisorDeVenta(cod_venta);
+    return { ...venta[0], items, devoluciones, pagoQr: cuentas.get(cod_venta) ?? null, revisadoPor };
+  }
+
+  /** Nombre del revisor, leído de la descripción de auditoría de la venta. */
+  private async revisorDeVenta(cod_venta: string): Promise<string | null> {
+    if (!(await this.auditoria.tablaDisponible())) return null;
+    const r: { d: string }[] = await this.dataSource.query(`
+      SELECT TOP 1 DESCRIPCION as d FROM SISTEMA_AUDITORIA
+      WHERE MODULO = 'VENTA' AND DOCUMENTO = @0
+        AND (ACCION IN ('PREVENTA', 'CREAR', 'REVISAR'))
+        AND DESCRIPCION LIKE '%' + @1 + '%'
+      ORDER BY ID_AUD DESC
+    `, [cod_venta, MARCA_REVISION]);
+    if (!r[0]) return null;
+    const m = r[0].d.split(MARCA_REVISION)[1];
+    return m ? m.split(' -')[0].trim() : null;
+  }
+
+  // ─────────────────────────────────────────
+  // Revisión de una venta: un usuario con rol Revisor revisa físicamente los
+  // productos y firma con su contraseña. Puede ser antes o después de que el
+  // cajero la confirme. No hay tabla: queda en la descripción de auditoría de
+  // la venta ("-revisado por: …"). El vendedor no puede revisar su propia venta.
+  // ─────────────────────────────────────────
+  async revisar(cod_venta: string, dto: RevisarVentaDto, cod_emp: string, cod_usu: string) {
+    const filas: { codUsu: string; estado: string; codEmp: string }[] = await this.dataSource.query(`
+      SELECT v.COD_USU as codUsu, v.ESTADO as estado, ue.COD_EMP as codEmp
+      FROM VENTA v
+      INNER JOIN USUARIO u ON u.COD_USU = v.COD_USU
+      INNER JOIN SUCURSAL ue ON ue.COD_SUC = u.COD_SUC
+      WHERE v.COD_VENTA = @0
+    `, [cod_venta]);
+    const venta = filas[0];
+    if (!venta || venta.codEmp !== cod_emp) throw new NotFoundException(`Venta ${cod_venta} no encontrada`);
+    if (venta.estado === 'A') throw new BadRequestException('La venta está anulada: no se puede revisar.');
+    if (dto.cod_usu_revisor === venta.codUsu) {
+      throw new BadRequestException('El vendedor que hizo la venta no puede revisarla.');
+    }
+    if (await this.revisorDeVenta(cod_venta)) {
+      throw new BadRequestException('Esta venta ya fue revisada.');
+    }
+
+    const revisor = await this.usuarios.verificarFirma(
+      dto.cod_usu_revisor, dto.password_revisor, cod_emp, this.usuarios.rolRevisor,
+    );
+    const nombre = revisor.nombreCompleto || revisor.alias;
+
+    const resultado = await this.auditoria.completarDescripcion(
+      'VENTA', cod_venta, ACCIONES_ALTA_VENTA, ` ${MARCA_REVISION} ${nombre}`, MARCA_REVISION,
+    );
+    if (resultado === 'ya') throw new BadRequestException('Esta venta ya fue revisada.');
+    if (resultado === 'sin-registro') {
+      // Venta anterior a la auditoría: se deja un registro propio de la revisión
+      await this.auditoria.registrarSeguro({
+        cod_usu, modulo: 'VENTA', accion: 'REVISAR', documento: cod_venta,
+        descripcion: `Venta ${cod_venta} ${MARCA_REVISION} ${nombre}`,
+        despues: { revisor: revisor.cod_usu },
+      });
+    }
+    return { cod_venta, revisor: nombre, message: `Venta revisada por ${nombre}` };
   }
 
   // ─────────────────────────────────────────

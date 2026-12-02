@@ -25,6 +25,7 @@
     10. SISTEMA_AUDITORIA (auditoría general: ventas, créditos, pagos, devoluciones,
         tipo de cambio, roles, almacenes, clientes y usuarios)
     11. Estados de las salidas: COMPLETADO / PARCIAL / DEVUELTO (sin seguimiento de venta)
+    12. Roles Revisor y Cuenta QR + SISTEMA_PAGO_QR (pagos por QR de ventas y créditos)
    ============================================================================= */
 
 /* =============================================================================
@@ -434,5 +435,65 @@ IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = 'CK_STA_ESTADO')
 BEGIN
     ALTER TABLE dbo.SISTEMA_TRASPASO_AUTORIZACION ADD CONSTRAINT CK_STA_ESTADO
         CHECK (ESTADO IN ('COMPLETADO', 'PARCIAL', 'DEVUELTO'));
+END
+GO
+
+/* =============================================================================
+   12. Pago por QR y revisión de ventas
+   Roles nuevos (un mismo usuario puede tener Vendedor, Revisor y Cuenta QR):
+     - Revisor:   revisa físicamente los productos de una venta y la firma con
+                  su contraseña. No puede revisar una venta que él mismo hizo.
+                  La revisión no tiene tabla: queda en la descripción de la
+                  venta en SISTEMA_AUDITORIA ("-revisado por: …").
+     - Cuenta QR: dueño de la cuenta que genera el QR en su celular. Cuando le
+                  llega el pago, lo confirma con su contraseña.
+
+   SISTEMA_PAGO_QR: un registro por cobro hecho por QR.
+     TIPO = VENTA          DOCUMENTO = COD_VENTA
+            PAGO_CREDITO   DOCUMENTO = COD_CRE   (N_PAGO del pago en N_PAGO)
+            PAGO_MULTIPLE  DOCUMENTO = cod_cli   (créditos saldados en DETALLE)
+     Los productos de una venta se leen de DET_VENTA (no se copian aquí).
+     Fecha y hora de Bolivia las pone el servidor de BD.
+   ============================================================================= */
+
+IF NOT EXISTS (SELECT 1 FROM dbo.SISTEMA_ROLES WHERE nombre = 'Revisor')
+    INSERT INTO dbo.SISTEMA_ROLES (nombre, descripcion, activo, createdAt, updatedAt)
+    VALUES ('Revisor',
+            'Revisa físicamente los productos de una venta y la firma',
+            1, GETDATE(), GETDATE());
+
+IF NOT EXISTS (SELECT 1 FROM dbo.SISTEMA_ROLES WHERE nombre = 'Cuenta QR')
+    INSERT INTO dbo.SISTEMA_ROLES (nombre, descripcion, activo, createdAt, updatedAt)
+    VALUES ('Cuenta QR',
+            'Recibe pagos por QR en su cuenta y los confirma con su contraseña',
+            1, GETDATE(), GETDATE());
+GO
+
+IF OBJECT_ID('dbo.SISTEMA_PAGO_QR', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.SISTEMA_PAGO_QR (
+        ID_PAGO_QR        INT IDENTITY(1,1) NOT NULL,
+        COD_EMP           VARCHAR(3)    NOT NULL,
+        TIPO              VARCHAR(20)   NOT NULL,
+        DOCUMENTO         VARCHAR(18)   NOT NULL,      -- COD_VENTA, COD_CRE o cod_cli
+        N_PAGO            VARCHAR(20)   NULL,          -- solo PAGO_CREDITO
+        MONTO             DECIMAL(12,2) NOT NULL,
+        COD_USU_CUENTA    VARCHAR(7)    NOT NULL,      -- dueño de la cuenta QR (firmó)
+        COD_USU_REGISTRA  VARCHAR(7)    NOT NULL,      -- vendedor / usuario que cobró
+        DETALLE           VARCHAR(400)  NULL,
+
+        FECHA_HORA        DATETIME2(0)  NOT NULL
+            CONSTRAINT DF_SPQ_FECHA_HORA DEFAULT (DATEADD(HOUR, -4, SYSUTCDATETIME())),
+        FECHA             AS CAST(FECHA_HORA AS DATE) PERSISTED,
+
+        CONSTRAINT PK_SISTEMA_PAGO_QR PRIMARY KEY (ID_PAGO_QR),
+        CONSTRAINT CK_SPQ_TIPO CHECK (TIPO IN ('VENTA', 'PAGO_CREDITO', 'PAGO_MULTIPLE')),
+        CONSTRAINT CK_SPQ_MONTO CHECK (MONTO > 0),
+        CONSTRAINT FK_SPQ_CUENTA   FOREIGN KEY (COD_USU_CUENTA)   REFERENCES dbo.USUARIO (COD_USU),
+        CONSTRAINT FK_SPQ_REGISTRA FOREIGN KEY (COD_USU_REGISTRA) REFERENCES dbo.USUARIO (COD_USU)
+    );
+
+    CREATE INDEX IX_SPQ_EMP_FECHA ON dbo.SISTEMA_PAGO_QR (COD_EMP, FECHA);
+    CREATE INDEX IX_SPQ_DOCUMENTO ON dbo.SISTEMA_PAGO_QR (TIPO, DOCUMENTO);
 END
 GO

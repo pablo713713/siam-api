@@ -3,6 +3,7 @@ import {
   IsString, IsNotEmpty, IsBoolean, IsOptional,
   IsArray, ValidateNested, IsInt, IsPositive, IsNumber, Min,
 } from 'class-validator';
+import { PagoDto } from '../../pagos-qr/dto/pago.dto';
 
 export class DistribucionAlmacenDto {
   @IsString()
@@ -74,6 +75,12 @@ export class CreateVentaDto {
   @ValidateNested({ each: true })
   @Type(() => ItemVentaDto)
   items: ItemVentaDto[];
+
+  // Efectivo (por defecto) o QR con la firma del dueño de la cuenta QR
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => PagoDto)
+  pago?: PagoDto;
 
   // Se ignora: la venta se registra a nombre del usuario del token.
   // Si se envía y no coincide con el token, la API responde 403.
