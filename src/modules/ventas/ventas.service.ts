@@ -10,6 +10,7 @@ import { CreateVentaDto } from './dto/create-venta.dto';
 import { ConfigService } from '@nestjs/config';
 import { TraspasoEstadosService } from '../productos/traspaso-estados.service';
 import { ProductosService } from '../productos/productos.service';
+import { preciosMinimos, validarPreciosMinimos } from './precio-minimo';
 
 
 const COD_SUC_MOTORZONE = '00011';
@@ -53,7 +54,14 @@ export class VentasService {
   // ─────────────────────────────────────────
   // Registrar venta contado
   // ─────────────────────────────────────────
-  async create(dto: CreateVentaDto, cod_usu: string) {
+  async create(dto: CreateVentaDto, cod_usu: string, cod_emp: string) {
+    // Precio entero y nunca por debajo del precio Mayor (en Bs, al dólar paralelo vigente)
+    await validarPreciosMinimos(
+      this.dataSource, cod_emp,
+      dto.items.map((i) => ({ id_fab: i.id_fab, precio: i.precio_venta })),
+      dto.descuento ?? 0,
+    );
+
     const queryRunner = this.dataSource.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();
@@ -384,6 +392,16 @@ export class VentasService {
 
     // Devoluciones firmadas de esta venta: quién registró, qué vendedor firmó, cuándo y a qué almacén
     const devoluciones = await listarRegistroDevoluciones(this.dataSource, 'VENTA', cod_venta);
+
+    // Precio mínimo actual (Mayor en Bs) de cada producto, para Confirmar venta
+    if (cod_emp) {
+      try {
+        const minimos = await preciosMinimos(this.dataSource, cod_emp, items.map((i: any) => Number(i.idFab)));
+        for (const it of items) it.precioMinimo = minimos.get(Number(it.idFab))?.minimo ?? 0;
+      } catch {
+        for (const it of items) it.precioMinimo = 0; // sin dólar paralelo: no se puede calcular
+      }
+    }
     return { ...venta[0], items, devoluciones };
   }
 
@@ -402,6 +420,14 @@ export class VentasService {
     }
 
     const precios = new Map(items.map(item => [Number(item.id_fab), Number(item.precio_venta)]));
+
+    // Solo los precios que el cajero cambia deben ser enteros y no bajar del Mayor
+    // (una preventa antigua puede tener decimales y se confirma tal cual).
+    const cambiados = venta.items
+      .filter((it: any) => precios.has(Number(it.idFab)) && precios.get(Number(it.idFab)) !== Number(it.precioVenta))
+      .map((it: any) => ({ id_fab: Number(it.idFab), precio: precios.get(Number(it.idFab))! }));
+    await validarPreciosMinimos(this.dataSource, cod_emp, cambiados, Number(venta.descuento) || 0);
+
     const queryRunner = this.dataSource.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();

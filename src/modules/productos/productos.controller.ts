@@ -9,9 +9,21 @@ import { DevolucionTraspasoDto } from './dto/devolucion-traspaso.dto';
 import { DocumentoKardexDto } from './dto/documento-kardex.dto';
 import { KardexDocumentoService } from './kardex-documento.service';
 import { CodEmp } from 'src/modules/auth/decorators/cod-emp.decorator';
-import { JwtPayload } from 'src/modules/auth/interfaces/jwt-payload.interface';
+import type { JwtPayload } from 'src/modules/auth/interfaces/jwt-payload.interface';
 import { Roles } from 'src/modules/auth/decorators/roles.decorator';
 import { usuarioDelToken } from 'src/modules/auth/utils/usuario-del-token';
+import { CurrentUser } from 'src/modules/auth/decorators/current-user.decorator';
+
+/** El costo (CIIF) de los productos solo lo ve el Administrador. */
+function ocultarCosto<T extends { data?: unknown }>(res: T, user: JwtPayload): T {
+  if (user.roles?.includes('Administrador') || !Array.isArray(res.data)) return res;
+  const data = (res.data as Record<string, unknown>[]).map((p) => {
+    const copia = { ...p };
+    delete copia.ciffSus;
+    return copia;
+  });
+  return { ...res, data };
+}
 
 @Controller('productos')
 export class ProductosController {
@@ -92,13 +104,21 @@ export class ProductosController {
   }
 
   @Get('search')
-  async search(@Query() searchDto: SearchProductoDto, @CodEmp() cod_emp: string) {
-    return this.productosService.search(searchDto, cod_emp);
+  async search(
+    @Query() searchDto: SearchProductoDto,
+    @CodEmp() cod_emp: string,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return ocultarCosto(await this.productosService.search(searchDto, cod_emp), user);
   }
 
   @Get('search/advanced')
-  async searchAdvanced(@Query() searchDto: AdvancedSearchProductoDto, @CodEmp() cod_emp: string) {
-    return this.productosService.searchAdvanced(searchDto, cod_emp);
+  async searchAdvanced(
+    @Query() searchDto: AdvancedSearchProductoDto,
+    @CodEmp() cod_emp: string,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return ocultarCosto(await this.productosService.searchAdvanced(searchDto, cod_emp), user);
   }
 
   @Get('search/codigo')

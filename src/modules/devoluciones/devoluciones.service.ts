@@ -4,6 +4,7 @@ import { CreateDevolucionDto } from './dto/create-devolucion.dto';
 import { UsuariosService } from '../usuarios/usuarios.service';
 import { VentasService } from '../ventas/ventas.service';
 import { AuditoriaService } from '../auditoria/auditoria.service';
+import { validarPreciosMinimos } from '../ventas/precio-minimo';
 import {
   asegurarTablaRegistro, FilaRegistroDevolucion, guardarRegistroDevolucion,
 } from './registro-devolucion';
@@ -36,6 +37,11 @@ export class DevolucionesService {
     // Firma digital: el vendedor elige su usuario y pone su contraseña
     const firmante = await this.usuariosService.verificarFirma(
       dto.cod_usu_vendedor, dto.password_vendedor, cod_emp, this.usuariosService.rolVendedor,
+    );
+
+    // Lo que se lleva en un cambio sigue la regla de precios de una venta
+    await validarPreciosMinimos(
+      this.dataSource, cod_emp, (dto.lleva ?? []).map((l) => ({ id_fab: l.id_fab, precio: l.precio })),
     );
 
     const queryRunner = this.dataSource.createQueryRunner();
