@@ -179,8 +179,11 @@ export class ProductosService {
   }
 
   async searchAdvanced(searchDto: AdvancedSearchProductoDto, cod_emp: string) {
-    const { q, page = 1, limit = 20, cod_suc } = searchDto;
+    const { q, page = 1, limit = 20, cod_suc, orden = 'codFab', dir = 'asc' } = searchDto;
     const skip = (page - 1) * limit;
+    // Columna de orden desde una lista cerrada (el DTO ya la valida): nunca texto del usuario en el SQL
+    const COLUMNAS_ORDEN = { codFab: 'pp.COD_FAB', marca: 'pr.NOM_PROV', descPro: 'p.DESC_PRO' } as const;
+    const ordenSql = `${COLUMNAS_ORDEN[orden] ?? 'pp.COD_FAB'} ${dir === 'desc' ? 'DESC' : 'ASC'}`;
     // Stock en el almacén elegido (p. ej. el de origen de un traspaso)
     const colStock = cod_suc ? ', ISNULL(spa.CANTIDAD, 0) as stockAlmacen' : '';
     const joinStock = cod_suc ? 'LEFT JOIN SUC_PRO_PROV spa ON spa.ID_FAB = pp.ID_FAB AND spa.COD_SUC = @5' : '';
@@ -225,7 +228,7 @@ export class ProductosService {
         ${filtroDesc}
         pp.COD_FAB LIKE @1 COLLATE SQL_Latin1_General_CP1_CI_AI
       )
-      ORDER BY p.DESC_PRO ASC, pp.ID_FAB ASC
+      ORDER BY ${ordenSql}, pp.ID_FAB ASC
       OFFSET @3 ROWS FETCH NEXT @4 ROWS ONLY
     `, [term, termLike, cod_emp, skip, limit, ...(cod_suc ? [cod_suc] : [])]);
 

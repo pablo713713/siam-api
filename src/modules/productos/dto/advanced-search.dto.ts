@@ -1,4 +1,4 @@
-import { IsOptional, IsString, MaxLength, IsInt, Min } from 'class-validator';
+import { IsOptional, IsString, MaxLength, IsInt, Min, IsIn } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class AdvancedSearchProductoDto {
@@ -15,6 +15,15 @@ export class AdvancedSearchProductoDto {
   @IsString()
   @MaxLength(5)
   cod_suc?: string;
+
+  // Orden de los resultados: por defecto código de fábrica, ascendente
+  @IsOptional()
+  @IsIn(['codFab', 'marca', 'descPro'], { message: 'orden debe ser codFab, marca o descPro' })
+  orden?: 'codFab' | 'marca' | 'descPro';
+
+  @IsOptional()
+  @IsIn(['asc', 'desc'], { message: 'dir debe ser asc o desc' })
+  dir?: 'asc' | 'desc';
 
   @IsOptional()
   @Type(() => Number)
