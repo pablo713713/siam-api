@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Query, Param, ParseIntPipe, Request } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Post, Body, Query, Param, ParseIntPipe, Request } from '@nestjs/common';
 import { ProductosService } from './productos.service';
 import { SearchProductoDto } from './dto/search-producto.dto';
 import { AdvancedSearchProductoDto } from './dto/advanced-search.dto';
@@ -8,6 +8,7 @@ import { HistorialTraspasosDto } from './dto/historial-traspasos.dto';
 import { DevolucionTraspasoDto } from './dto/devolucion-traspaso.dto';
 import { DocumentoKardexDto } from './dto/documento-kardex.dto';
 import { KardexDocumentoService } from './kardex-documento.service';
+import { KardexAccesoService, ROL_KARDEX } from '../almacenes/kardex-acceso.service';
 import { CodEmp } from 'src/modules/auth/decorators/cod-emp.decorator';
 import type { JwtPayload } from 'src/modules/auth/interfaces/jwt-payload.interface';
 import { Roles } from 'src/modules/auth/decorators/roles.decorator';
@@ -30,9 +31,18 @@ export class ProductosController {
   constructor(
     private readonly productosService: ProductosService,
     private readonly kardexDocumento: KardexDocumentoService,
+    private readonly kardexAcceso: KardexAccesoService,
   ) {}
 
+  // Almacenes cuyo kardex puede ver el usuario (Administrador: todos)
+  @Roles('Administrador', ROL_KARDEX)
+  @Get('kardex/almacenes')
+  getAlmacenesKardex(@CurrentUser() user: JwtPayload) {
+    return this.kardexAcceso.permitidos(user);
+  }
+
   // Detalle de un movimiento del kardex (venta, crédito, remisión, inventario)
+  @Roles('Administrador', ROL_KARDEX)
   @Get('kardex/documento')
   getDocumentoKardex(@Query() dto: DocumentoKardexDto, @CodEmp() cod_emp: string) {
     return this.kardexDocumento.obtener(dto.tipo, dto.codigo, cod_emp);
@@ -141,6 +151,9 @@ export class ProductosController {
     return this.productosService.getHistorialSalidas(id, cod_emp);
   }
 
+  // Movimientos de TODOS los almacenes juntos: solo Administrador
+  // (quien tiene Acceso al Kardex ve solo sus almacenes, en kardex-almacen)
+  @Roles('Administrador')
   @Get(':id/kardex')
   async getKardex(@Param('id', ParseIntPipe) id: number, @CodEmp() cod_emp: string) {
     return this.productosService.getKardex(id, cod_emp);
@@ -151,13 +164,24 @@ export class ProductosController {
     return this.productosService.getStockResumen(id, cod_emp);
   }
 
+  // Kardex de un producto en UN almacén (cada almacén tiene su propio kardex).
+  // Solo almacenes permitidos: Administrador todos; rol Acceso al Kardex, los asignados.
+  @Roles('Administrador', ROL_KARDEX)
   @Get(':id/kardex-almacen')
-  getKardexPorAlmacen(
+  async getKardexPorAlmacen(
     @Param('id', ParseIntPipe) id: number,
     @CodEmp() cod_emp: string,
+    @CurrentUser() user: JwtPayload,
     @Query('codSuc') codSuc?: string,
     @Query('fechaDesde') fechaDesde?: string,
   ) {
+    if (!codSuc || codSuc === 'TODOS') {
+      throw new BadRequestException('Seleccione un almacén: cada almacén tiene su propio kardex.');
+    }
+    if (fechaDesde && !/^\d{4}-\d{2}-\d{2}$/.test(fechaDesde)) {
+      throw new BadRequestException('fechaDesde debe tener el formato AAAA-MM-DD');
+    }
+    await this.kardexAcceso.exigir(user, codSuc);
     return this.productosService.getKardexPorAlmacen(id, cod_emp, codSuc, fechaDesde);
   }
 
