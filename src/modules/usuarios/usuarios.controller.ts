@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Post, Query, Request } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpCode, Param, Post, Query, Request } from '@nestjs/common';
 import { UsuariosService } from './usuarios.service';
 import { SearchUsuarioDto } from './dto/search-usuario.dto';
 import { VerificarPasswordDto } from './dto/verificar-password.dto';
@@ -39,6 +39,25 @@ export class UsuariosController {
   @Get('vendedores')
   getVendedores(@CodEmp() cod_emp: string, @Request() req: { user?: { cod_usu?: string } }) {
     return this.usuariosService.getVendedores(cod_emp, req.user?.cod_usu);
+  }
+
+  // Combos de firma en Nueva venta y pagos de crédito:
+  //  - revisor:   usuarios con rol Revisor, sin el usuario que consulta (no revisa su propia venta)
+  //  - cuenta-qr: usuarios con rol Cuenta QR
+  @Roles('Vendedor', 'Administrador')
+  @Get('con-rol/:tipo')
+  getConRol(
+    @Param('tipo') tipo: string,
+    @CodEmp() cod_emp: string,
+    @Request() req: { user?: { cod_usu?: string } },
+  ) {
+    if (tipo === 'revisor') {
+      return this.usuariosService.getUsuariosConRol(cod_emp, this.usuariosService.rolRevisor, req.user?.cod_usu);
+    }
+    if (tipo === 'cuenta-qr') {
+      return this.usuariosService.getUsuariosConRol(cod_emp, this.usuariosService.rolCuentaQr);
+    }
+    throw new BadRequestException('Tipo de rol no válido (revisor | cuenta-qr)');
   }
 
   // Confirma la identidad del usuario en sesión pidiéndole de nuevo su contraseña

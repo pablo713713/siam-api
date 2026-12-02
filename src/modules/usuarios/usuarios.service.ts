@@ -29,10 +29,25 @@ export class UsuariosService {
     return this.config.get<string>('ROL_VENDEDOR') ?? 'Vendedor';
   }
 
+  /** Rol que revisa físicamente los productos de una venta (bloque 12). */
+  get rolRevisor(): string {
+    return this.config.get<string>('ROL_REVISOR') ?? 'Revisor';
+  }
+
+  /** Rol dueño de una cuenta que recibe pagos por QR (bloque 12). */
+  get rolCuentaQr(): string {
+    return this.config.get<string>('ROL_CUENTA_QR') ?? 'Cuenta QR';
+  }
+
   // ─────────────────────────────────────────
   // Combo de vendedores para la firma de traspasos
   // ─────────────────────────────────────────
   async getVendedores(cod_emp: string, excluir_cod_usu?: string) {
+    return this.getUsuariosConRol(cod_emp, this.rolVendedor, excluir_cod_usu);
+  }
+
+  /** Usuarios activos de la empresa con un rol (combos de firma). */
+  async getUsuariosConRol(cod_emp: string, rol: string, excluir_cod_usu?: string) {
     const items = await this.dataSource.query(`
       SELECT DISTINCT
         u.COD_USU as codUsu,
@@ -49,7 +64,7 @@ export class UsuariosService {
         AND r.nombre = @1 COLLATE SQL_Latin1_General_CP1_CI_AI
         AND u.COD_USU <> @2
       ORDER BY u.NOM_USU ASC
-    `, [cod_emp, this.rolVendedor, excluir_cod_usu ?? '']);
+    `, [cod_emp, rol, excluir_cod_usu ?? '']);
 
     return { data: items, total: items.length };
   }
@@ -82,7 +97,11 @@ export class UsuariosService {
       // 403 y no 401: un 401 significa "sesión inválida" y el frontend cierra
       // la sesión; aquí la sesión es válida, lo que falló es la firma.
       throw new ForbiddenException(
-        rolRequerido ? 'Usuario o contraseña del vendedor incorrectos.' : 'Contraseña incorrecta.',
+        !rolRequerido
+          ? 'Contraseña incorrecta.'
+          : rolRequerido === this.rolVendedor
+            ? 'Usuario o contraseña del vendedor incorrectos.'
+            : `Usuario o contraseña incorrectos (${rolRequerido}).`,
       );
     }
 
@@ -180,4 +199,4 @@ async findAll(cod_emp: string) {
 
   return { data: items, total: items.length };
 }
-}
+}

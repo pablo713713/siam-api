@@ -25,6 +25,7 @@ import { Usuario } from './modules/auth/entities/usuario.entity';
 import { DevolucionesModule } from './modules/devoluciones/devoluciones.module';
 import { CreditosModule } from './modules/creditos/creditos.module';
 import { AuditoriaModule } from './modules/auditoria/auditoria.module';
+import { PagosQrModule } from './modules/pagos-qr/pagos-qr.module';
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
@@ -62,7 +63,8 @@ import { AuditoriaModule } from './modules/auditoria/auditoria.module';
     AlmacenesModule,
     VentasModule,
     DevolucionesModule,
-    CreditosModule
+    CreditosModule,
+    PagosQrModule,
 
   ],
   providers: [

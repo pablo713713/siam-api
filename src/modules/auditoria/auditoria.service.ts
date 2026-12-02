@@ -68,6 +68,47 @@ export class AuditoriaService {
     ]);
   }
 
+  /**
+   * Agrega texto a la descripción del último registro de un documento
+   * (p. ej. "-revisado por: …" en la venta). Devuelve:
+   *  - 'ok'           se completó;
+   *  - 'ya'           la descripción ya contenía `marca`;
+   *  - 'sin-registro' no hay registro (o falta la tabla).
+   */
+  async completarDescripcion(
+    modulo: ModuloAuditoria, documento: string, acciones: string[], sufijo: string, marca: string,
+    db: Consultable = this.dataSource,
+  ): Promise<'ok' | 'ya' | 'sin-registro'> {
+    if (!(await this.tablaDisponible())) return 'sin-registro';
+    const ph = acciones.map((_, i) => `@${i + 2}`).join(', ');
+    const filas: { id: number; descripcion: string }[] = await db.query(`
+      SELECT TOP 1 ID_AUD as id, DESCRIPCION as descripcion
+      FROM SISTEMA_AUDITORIA WITH (UPDLOCK, HOLDLOCK)
+      WHERE MODULO = @0 AND DOCUMENTO = @1 AND ACCION IN (${ph})
+      ORDER BY ID_AUD DESC
+    `, [modulo, documento, ...acciones]);
+    if (filas.length === 0) return 'sin-registro';
+    if (filas[0].descripcion.includes(marca)) return 'ya';
+    await db.query(
+      `UPDATE SISTEMA_AUDITORIA SET DESCRIPCION = LEFT(DESCRIPCION + @1, 400) WHERE ID_AUD = @0`,
+      [filas[0].id, sufijo],
+    );
+    return 'ok';
+  }
+
+  /** ¿La descripción del último registro del documento contiene `marca`? */
+  async descripcionContiene(modulo: ModuloAuditoria, documento: string, acciones: string[], marca: string): Promise<boolean> {
+    if (!(await this.tablaDisponible())) return false;
+    const ph = acciones.map((_, i) => `@${i + 2}`).join(', ');
+    const filas: { descripcion: string }[] = await this.dataSource.query(`
+      SELECT TOP 1 DESCRIPCION as descripcion
+      FROM SISTEMA_AUDITORIA
+      WHERE MODULO = @0 AND DOCUMENTO = @1 AND ACCION IN (${ph})
+      ORDER BY ID_AUD DESC
+    `, [modulo, documento, ...acciones]);
+    return !!filas[0]?.descripcion.includes(marca);
+  }
+
   /** Igual que registrar, pero nunca hace fallar al llamador (para operaciones ya confirmadas). */
   async registrarSeguro(e: EntradaAuditoria): Promise<void> {
     try {

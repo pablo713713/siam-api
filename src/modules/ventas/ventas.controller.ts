@@ -5,6 +5,7 @@ import {
 import { VentasService } from './ventas.service';
 import { CreateVentaDto } from './dto/create-venta.dto';
 import { RegistrarTipoCambioDto } from './dto/registrar-tipo-cambio.dto';
+import { RevisarVentaDto } from './dto/revisar-venta.dto';
 import { CodEmp } from 'src/modules/auth/decorators/cod-emp.decorator';
 import { Roles } from 'src/modules/auth/decorators/roles.decorator';
 import { CurrentUser } from 'src/modules/auth/decorators/current-user.decorator';
@@ -86,6 +87,18 @@ export class VentasController {
     @CurrentUser('cod_usu') cod_usu: string,
   ) {
     return this.ventasService.confirmar(cod_venta, items, cod_emp, cod_usu);
+  }
+
+  // Revisión física de la venta: firma un usuario con rol Revisor (no el vendedor de la venta)
+  @Roles('Vendedor', 'Administrador')
+  @Post(':cod_venta/revision')
+  revisar(
+    @Param('cod_venta') cod_venta: string,
+    @Body() dto: RevisarVentaDto,
+    @CodEmp() cod_emp: string,
+    @CurrentUser('cod_usu') cod_usu: string,
+  ) {
+    return this.ventasService.revisar(cod_venta, dto, cod_emp, cod_usu);
   }
 
   // Anular venta: solo Administrador. Quien anula se toma del token.
