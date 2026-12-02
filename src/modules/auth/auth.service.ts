@@ -1,4 +1,5 @@
 import {
+  ForbiddenException,
   HttpException,
   HttpStatus,
   Injectable,
@@ -12,6 +13,7 @@ import { SistemaUsuarioRol } from '../roles/entities/sistema-usuario-rol.entity'
 import { LoginDto } from './dto/login.dto';
 import { JwtPayload } from './interfaces/jwt-payload.interface';
 import { AlmacenesService } from '../almacenes/almacenes.service';
+import { empresaHabilitada, MENSAJE_EMPRESA_NO_HABILITADA } from './utils/empresas-habilitadas';
 
 // Fuerza bruta en el login: tras 5 intentos fallidos seguidos con el mismo
 // alias, se bloquea ese alias 5 minutos (igual que la firma de traspasos).
@@ -73,6 +75,11 @@ export class AuthService {
       throw new UnauthorizedException(
         'El usuario no tiene una sucursal/empresa válida asociada. Contacte al administrador.',
       );
+    }
+
+    // SIAM solo está habilitado para la empresa 001 (MAC)
+    if (!empresaHabilitada(cod_emp)) {
+      throw new ForbiddenException(MENSAJE_EMPRESA_NO_HABILITADA);
     }
 
     const payload: JwtPayload = {

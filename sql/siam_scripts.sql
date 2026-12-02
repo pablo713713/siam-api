@@ -27,6 +27,8 @@
     11. Estados de las salidas: COMPLETADO / PARCIAL / DEVUELTO (sin seguimiento de venta)
     12. Roles Revisor y Cuenta QR + SISTEMA_PAGO_QR (pagos por QR de ventas y créditos)
     13. Rol Acceso al Kardex + SISTEMA_USUARIO_KARDEX (almacenes cuyo kardex ve cada usuario)
+    14. SISTEMA_ALMACEN_CONFIG (kardex / traspaso interno / traspaso externo por almacén)
+        + tipo de traspaso EXTERNO (actualiza CK_STA_TIPO)
    ============================================================================= */
 
 /* =============================================================================
@@ -543,3 +545,59 @@ GO
 -- INSERT INTO dbo.SISTEMA_USUARIO_ROL (cod_usu, id_rol, asignadoAt)
 -- SELECT '0000123', id, GETDATE() FROM dbo.SISTEMA_ROLES WHERE nombre = 'Acceso al Kardex';
 -- INSERT INTO dbo.SISTEMA_USUARIO_KARDEX (cod_usu, cod_suc) VALUES ('0000123', '00005');
+
+/* =============================================================================
+   14. Configuración de almacenes (la gestiona el Administrador en SIAM)
+   Reemplaza las listas de almacenes que estaban fijas en el código.
+   Una fila por almacén (SUCURSAL) con tres marcas independientes:
+     - KARDEX:           se puede ver su kardex.
+     - TRASPASO_INTERNO: puede ser origen o destino de traspasos entre almacenes
+                         del mismo lugar (firman el que entrega y el que lleva).
+     - TRASPASO_EXTERNO: puede ser origen o destino de traspasos desde/hacia otra
+                         ubicación (firma solo el encargado del almacén de destino).
+   Para un traspaso, los DOS almacenes deben tener marcada la modalidad.
+   Siembra inicial (no cambia lo que ya funciona):
+     - KARDEX = 1 en todos los almacenes de la empresa 001.
+     - TRASPASO_INTERNO = 1 en los 8 almacenes que estaban fijos en el código.
+     - TRASPASO_EXTERNO = 0 (lo activa el Administrador).
+   No toca tablas legacy.
+   ============================================================================= */
+
+IF OBJECT_ID('dbo.SISTEMA_ALMACEN_CONFIG', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.SISTEMA_ALMACEN_CONFIG (
+        COD_SUC           VARCHAR(5)   NOT NULL,
+        KARDEX            BIT          NOT NULL CONSTRAINT DF_SAC_KARDEX  DEFAULT (0),
+        TRASPASO_INTERNO  BIT          NOT NULL CONSTRAINT DF_SAC_INTERNO DEFAULT (0),
+        TRASPASO_EXTERNO  BIT          NOT NULL CONSTRAINT DF_SAC_EXTERNO DEFAULT (0),
+        COD_USU_MOD       VARCHAR(7)   NULL,
+        UPDATED_AT        DATETIME2(0) NOT NULL
+            CONSTRAINT DF_SAC_UPDATED DEFAULT (DATEADD(HOUR, -4, SYSUTCDATETIME())),
+
+        CONSTRAINT PK_SISTEMA_ALMACEN_CONFIG PRIMARY KEY (COD_SUC),
+        CONSTRAINT FK_SAC_SUCURSAL FOREIGN KEY (COD_SUC)     REFERENCES dbo.SUCURSAL (COD_SUC),
+        CONSTRAINT FK_SAC_USUARIO  FOREIGN KEY (COD_USU_MOD) REFERENCES dbo.USUARIO (COD_USU)
+    );
+
+    INSERT INTO dbo.SISTEMA_ALMACEN_CONFIG (COD_SUC, KARDEX, TRASPASO_INTERNO, TRASPASO_EXTERNO)
+    SELECT s.COD_SUC,
+           1,
+           CASE WHEN s.COD_SUC IN ('00011', '00005', '00006', '00007', '00010', '00012', '00013', '00014')
+                THEN 1 ELSE 0 END,
+           0
+    FROM dbo.SUCURSAL s
+    WHERE s.COD_EMP = '001';
+END
+GO
+
+-- Tipo EXTERNO en las autorizaciones de traspaso
+IF EXISTS (SELECT 1 FROM sys.check_constraints
+           WHERE name = 'CK_STA_TIPO'
+             AND parent_object_id = OBJECT_ID('dbo.SISTEMA_TRASPASO_AUTORIZACION')
+             AND definition NOT LIKE '%EXTERNO%')
+BEGIN
+    ALTER TABLE dbo.SISTEMA_TRASPASO_AUTORIZACION DROP CONSTRAINT CK_STA_TIPO;
+    ALTER TABLE dbo.SISTEMA_TRASPASO_AUTORIZACION ADD CONSTRAINT CK_STA_TIPO
+        CHECK (TIPO IN ('INGRESO_TIENDA', 'SALIDA_VENTA', 'ENTRE_ALMACENES', 'DEVOLUCION', 'EXTERNO'));
+END
+GO

@@ -1,5 +1,6 @@
 import {
   IsBoolean,
+  IsIn,
   IsString,
   IsNotEmpty,
   IsOptional,
@@ -26,6 +27,12 @@ export class TraspasoItemDto {
 }
 
 export class TraspasoAlmacenDto {
+  // INTERNO (por defecto): mismo lugar, firmas de siempre.
+  // EXTERNO: viene de otra ubicación; el encargado del DESTINO registra y firma solo él.
+  @IsOptional()
+  @IsIn(['INTERNO', 'EXTERNO'], { message: 'modalidad debe ser INTERNO o EXTERNO' })
+  modalidad?: 'INTERNO' | 'EXTERNO';
+
   // Debe ser un almacén asignado al encargado (SISTEMA_USUARIO_ALMACEN)
   @IsString({ message: 'cod_suc_ori debe ser un texto' })
   @IsNotEmpty({ message: 'El almacén de origen es requerido' })
