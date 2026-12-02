@@ -17,9 +17,9 @@ export class VentasController {
   // La venta queda a nombre del usuario del token (no del body)
   @Roles('Vendedor', 'Administrador')
   @Post()
-  create(@Body() dto: CreateVentaDto, @CurrentUser('cod_usu') cod_usu: string) {
+  create(@Body() dto: CreateVentaDto, @CurrentUser('cod_usu') cod_usu: string, @CodEmp() cod_emp: string) {
     dto.cod_usu = usuarioDelToken(dto.cod_usu, cod_usu);
-    return this.ventasService.create(dto, dto.cod_usu);
+    return this.ventasService.create(dto, dto.cod_usu, cod_emp);
   }
 
   @Roles('Vendedor', 'Administrador')

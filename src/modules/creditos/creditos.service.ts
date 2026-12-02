@@ -11,6 +11,7 @@ import { TraspasoEstadosService } from '../productos/traspaso-estados.service';
 import { calcularCupo, CupoCredito, SQL_LIMITE_EFECTIVO } from './credito-cupo';
 import { UsuariosService } from '../usuarios/usuarios.service';
 import { AuditoriaService } from '../auditoria/auditoria.service';
+import { validarPreciosMinimos } from '../ventas/precio-minimo';
 import {
   asegurarTablaRegistro, FilaRegistroDevolucion, guardarRegistroDevolucion, listarRegistroDevoluciones,
 } from '../devoluciones/registro-devolucion';
@@ -112,6 +113,13 @@ export class CreditosService {
     if (clienteEmp.length === 0 || clienteEmp[0].COD_EMP !== cod_emp) {
       throw new BadRequestException('Este cliente no pertenece a su empresa');
     }
+
+    // Precio entero y nunca por debajo del precio Mayor (en Bs, al dólar paralelo vigente)
+    await validarPreciosMinimos(
+      this.dataSource, cod_emp,
+      dto.items.map((i) => ({ id_fab: i.id_fab, precio: i.precio_cre })),
+      dto.descuento ?? 0,
+    );
 
     // 1. Validar que el cliente pueda comprar a crédito (tiene un límite > 0)
     const cupo = (await calcularCupo(this.dataSource, dto.cod_cli))!;
@@ -397,6 +405,11 @@ export class CreditosService {
     if (credito[0].ESTADO !== 'A') {
       throw new BadRequestException('Solo se pueden devolver ítems de créditos activos');
     }
+
+    // Lo que se lleva en un cambio sigue la regla de precios de una venta
+    await validarPreciosMinimos(
+      this.dataSource, cod_emp, (dto.lleva ?? []).map((l) => ({ id_fab: l.id_fab, precio: l.precio })),
+    );
 
     const suc = await this.dataSource.query(
       `SELECT 1 as ok FROM SUCURSAL WHERE COD_SUC = @0 AND COD_EMP = @1`, [dto.cod_suc, cod_emp],
