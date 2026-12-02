@@ -26,6 +26,7 @@
         tipo de cambio, roles, almacenes, clientes y usuarios)
     11. Estados de las salidas: COMPLETADO / PARCIAL / DEVUELTO (sin seguimiento de venta)
     12. Roles Revisor y Cuenta QR + SISTEMA_PAGO_QR (pagos por QR de ventas y créditos)
+    13. Rol Acceso al Kardex + SISTEMA_USUARIO_KARDEX (almacenes cuyo kardex ve cada usuario)
    ============================================================================= */
 
 /* =============================================================================
@@ -497,3 +498,48 @@ BEGIN
     CREATE INDEX IX_SPQ_DOCUMENTO ON dbo.SISTEMA_PAGO_QR (TIPO, DOCUMENTO);
 END
 GO
+
+/* =============================================================================
+   13. Acceso al Kardex
+   Cada almacén tiene su propio kardex de cada producto. En el sistema legacy
+   el almacén salía del usuario (USUARIO.COD_SUC admite uno solo), por eso
+   hacía falta un usuario por almacén. Aquí un mismo usuario puede ver el
+   kardex de varios almacenes: SISTEMA_USUARIO_KARDEX guarda cuáles.
+
+   - Rol "Acceso al Kardex": puede abrir la pantalla Kardex, solo de los
+     almacenes que tiene asignados en SISTEMA_USUARIO_KARDEX.
+   - El Administrador ve el kardex de todos los almacenes sin asignación.
+   - Es independiente de SISTEMA_USUARIO_ALMACEN (almacenes para traspasos):
+     un encargado de almacén necesita además este rol para ver el kardex.
+   No toca tablas legacy.
+   ============================================================================= */
+
+IF NOT EXISTS (SELECT 1 FROM dbo.SISTEMA_ROLES WHERE nombre = 'Acceso al Kardex')
+    INSERT INTO dbo.SISTEMA_ROLES (nombre, descripcion, activo, createdAt, updatedAt)
+    VALUES ('Acceso al Kardex',
+            'Ve el kardex de los almacenes que tiene asignados',
+            1, GETDATE(), GETDATE());
+GO
+
+IF OBJECT_ID('dbo.SISTEMA_USUARIO_KARDEX', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.SISTEMA_USUARIO_KARDEX (
+        id         INT IDENTITY(1,1) NOT NULL,
+        cod_usu    VARCHAR(7)   NOT NULL,
+        cod_suc    VARCHAR(5)   NOT NULL,
+        activo     BIT          NOT NULL CONSTRAINT DF_SUK_ACTIVO DEFAULT (1),
+        createdAt  DATETIME2(0) NOT NULL
+            CONSTRAINT DF_SUK_CREATED DEFAULT (DATEADD(HOUR, -4, SYSUTCDATETIME())),
+
+        CONSTRAINT PK_SISTEMA_USUARIO_KARDEX PRIMARY KEY (id),
+        CONSTRAINT UQ_SUK_USUARIO_SUC UNIQUE (cod_usu, cod_suc),
+        CONSTRAINT FK_SUK_USUARIO  FOREIGN KEY (cod_usu) REFERENCES dbo.USUARIO (COD_USU),
+        CONSTRAINT FK_SUK_SUCURSAL FOREIGN KEY (cod_suc) REFERENCES dbo.SUCURSAL (COD_SUC)
+    );
+END
+GO
+
+-- Ejemplo (también se hace desde Asignar rol):
+-- INSERT INTO dbo.SISTEMA_USUARIO_ROL (cod_usu, id_rol, asignadoAt)
+-- SELECT '0000123', id, GETDATE() FROM dbo.SISTEMA_ROLES WHERE nombre = 'Acceso al Kardex';
+-- INSERT INTO dbo.SISTEMA_USUARIO_KARDEX (cod_usu, cod_suc) VALUES ('0000123', '00005');

@@ -492,14 +492,13 @@ export class ProductosService {
     throw new NotFoundException(`El producto con ID ${id} no existe.`);
   }
 
-    const params: any[] = [id];
-    let sucFiltro = '';
-    let fechaFiltro = '';
-
-    if (codSuc && codSuc !== 'TODOS') {
-      params.push(codSuc);
-      sucFiltro = `AND codSucFiltro = @${params.length - 1}`;
+    // Cada almacén tiene su propio kardex: siempre se filtra por un almacén
+    if (!codSuc || codSuc === 'TODOS') {
+      throw new BadRequestException('Seleccione un almacén: cada almacén tiene su propio kardex.');
     }
+    const params: any[] = [id, codSuc];
+    const sucFiltro = 'AND codSucFiltro = @1';
+    let fechaFiltro = '';
 
     if (fechaDesde) {
       params.push(fechaDesde);
@@ -536,7 +535,7 @@ export class ProductosService {
           0                       as salida,
           0                       as existencia,
           r.COD_SUC               as codSucFiltro,
-          ISNULL(s.NOM_SUC, r.COD_SUC) as sucursal,
+          CAST(NULL AS VARCHAR(50)) as sucursal,  -- no hay otro almacén
           ISNULL(uf.NOM_USU + ' ' + uf.AP_USU, r.COD_USU_FIRMANTE) as usuario,
           NULL                    as cliente,
           r.OBS                   as observacion
@@ -564,14 +563,15 @@ export class ProductosService {
           0                       as salida,
           dr.existencia           as existencia,
           re.COD_DES              as codSucFiltro,
-          ISNULL(s.NOM_SUC, re.COD_DES) as sucursal,
+          -- el otro almacén: de dónde vino
+          ISNULL(s.NOM_SUC, re.COD_ORI) as sucursal,
           ISNULL(u.NOM_USU + ' ' + u.AP_USU, re.COD_USU) as usuario,
           NULL                    as cliente,
           re.OBS_REM              as observacion
         FROM DET_REMIE dr
         INNER JOIN REMISION_E re ON re.COD_REM = dr.COD_REM
         INNER JOIN PROV_PRO pp ON pp.ID_FAB = dr.ID_FAB
-        LEFT JOIN SUCURSAL s ON s.COD_SUC = re.COD_DES
+        LEFT JOIN SUCURSAL s ON s.COD_SUC = re.COD_ORI
         LEFT JOIN USUARIO u ON u.COD_USU = re.COD_USU
         WHERE dr.ID_FAB IN (SELECT ID_FAB FROM productos_fab)
 
@@ -589,14 +589,15 @@ export class ProductosService {
           ds.CANTIDAD             as salida,
           0                       as existencia,
           rs.SUC_ORI              as codSucFiltro,
-          ISNULL(s.NOM_SUC, rs.SUC_ORI) as sucursal,
+          -- el otro almacén: a dónde fue
+          ISNULL(s.NOM_SUC, rs.SUC_DES) as sucursal,
           ISNULL(u.NOM_USU + ' ' + u.AP_USU, rs.COD_USU) as usuario,
           NULL                    as cliente,
           rs.OBS_REM              as observacion
         FROM DET_REMIS ds
         INNER JOIN REMISION_S rs ON rs.COD_REM = ds.COD_REM
         INNER JOIN PROV_PRO pp ON pp.ID_FAB = ds.ID_FAB
-        LEFT JOIN SUCURSAL s ON s.COD_SUC = rs.SUC_ORI
+        LEFT JOIN SUCURSAL s ON s.COD_SUC = rs.SUC_DES
         LEFT JOIN USUARIO u ON u.COD_USU = rs.COD_USU
         WHERE ds.ID_FAB IN (SELECT ID_FAB FROM productos_fab)
 
@@ -614,7 +615,7 @@ export class ProductosService {
           CASE WHEN di.DIFERENCIA < 0 THEN ABS(di.DIFERENCIA) ELSE 0 END as salida,
           di.CANTIDAD             as existencia,
           inv.COD_SUC             as codSucFiltro,
-          ISNULL(s.NOM_SUC, inv.COD_SUC) as sucursal,
+          CAST(NULL AS VARCHAR(50)) as sucursal,  -- no hay otro almacén
           ISNULL(u.NOM_USU + ' ' + u.AP_USU, inv.COD_USU) as usuario,
           NULL                    as cliente,
           ISNULL(di.OBS, inv.OBS) as observacion
@@ -640,7 +641,7 @@ export class ProductosService {
           0                       as existencia,
           -- BUG-F8.1: las ventas descuentan de MOTOR ZONE, no de la sucursal del usuario
           '00011'                 as codSucFiltro,
-          ISNULL(s.NOM_SUC, '00011') as sucursal,
+          CAST(NULL AS VARCHAR(50)) as sucursal,  -- no hay otro almacén
           ISNULL(u.NOM_USU + ' ' + u.AP_USU, v.COD_USU) as usuario,
           ISNULL(c.RAZON_SOCIAL, c.NOM_CLI + ' ' + c.APE_CLI) as cliente,
           v.OBS                   as observacion
@@ -669,7 +670,7 @@ export class ProductosService {
           0                       as existencia,
           -- el crédito guarda de qué almacén salió (MOTOR ZONE en los nuevos)
           ISNULL(cr.COD_SUC, '00011') as codSucFiltro,
-          ISNULL(s.NOM_SUC, ISNULL(cr.COD_SUC, '00011')) as sucursal,
+          CAST(NULL AS VARCHAR(50)) as sucursal,  -- no hay otro almacén
           ISNULL(u.NOM_USU + ' ' + u.AP_USU, cr.COD_USU) as usuario,
           ISNULL(c.RAZON_SOCIAL, c.NOM_CLI + ' ' + c.APE_CLI) as cliente,
           NULL                    as observacion
@@ -698,7 +699,7 @@ export class ProductosService {
           -- Solo lo que no está en SISTEMA_DEVOLUCION_REGISTRO (devoluciones legacy):
           -- la BD legacy no guarda el almacén, se asume MOTOR ZONE (destino por defecto)
           '00011'                 as codSucFiltro,
-          ISNULL(s.NOM_SUC, '00011') as sucursal,
+          CAST(NULL AS VARCHAR(50)) as sucursal,  -- no hay otro almacén
           ISNULL(u.NOM_USU + ' ' + u.AP_USU, d.COD_USU) as usuario,
           NULL                    as cliente,
           d.OBS                   as observacion
@@ -725,7 +726,7 @@ export class ProductosService {
           0                       as salida,
           0                       as existencia,
           '00011'                 as codSucFiltro,
-          ISNULL(s.NOM_SUC, '00011') as sucursal,
+          CAST(NULL AS VARCHAR(50)) as sucursal,  -- no hay otro almacén
           ISNULL(u.NOM_USU + ' ' + u.AP_USU, dvc.COD_USU) as usuario,
           ISNULL(c.RAZON_SOCIAL, c.NOM_CLI + ' ' + c.APE_CLI) as cliente,
           dvc.OBS                 as observacion
@@ -744,8 +745,24 @@ ${unionRegistro}
       WHERE 1=1
       ${sucFiltro}
       ${fechaFiltro}
-      ORDER BY fecha DESC
+      ORDER BY fecha DESC, documento DESC
     `, params);
+
+    // Existencia acumulada del almacén: se parte del stock actual y se va hacia
+    // atrás (la existencia de una fila es la que quedó después de ese movimiento).
+    // Como el filtro de fecha solo quita lo más antiguo, el cálculo sigue siendo exacto.
+    const stock = await this.dataSource.query(`
+      SELECT ISNULL(SUM(spp.CANTIDAD), 0) as cantidad
+      FROM SUC_PRO_PROV spp
+      INNER JOIN PROV_PRO pp ON pp.ID_FAB = spp.ID_FAB
+      WHERE pp.ID_PRO = @0 AND spp.COD_SUC = @1
+    `, [id, codSuc]);
+    const stockActual = Number(stock[0]?.cantidad ?? 0);
+    let saldo = stockActual;
+    for (const m of movimientos) {
+      m.existencia = saldo;
+      saldo -= Number(m.entrada ?? 0) - Number(m.salida ?? 0);
+    }
 
     const info = await this.dataSource.query(`
       SELECT
@@ -764,8 +781,13 @@ ${unionRegistro}
 
     const movimientosLimpios = movimientos.map(({ codSucFiltro, ...resto }: any) => resto);
 
+    const almacen = await this.dataSource.query(
+      `SELECT COD_SUC as codSuc, NOM_SUC as nomSuc FROM SUCURSAL WHERE COD_SUC = @0`, [codSuc],
+    );
     return {
       info: info[0] ?? null,
+      almacen: almacen[0] ?? { codSuc, nomSuc: codSuc },
+      stockActual,
       movimientos: movimientosLimpios,
     };
   }
