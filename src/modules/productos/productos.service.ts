@@ -486,7 +486,7 @@ export class ProductosService {
     };
   }
 
-  async getKardexPorAlmacen(id: number, cod_emp: string, codSuc?: string, fechaDesde?: string) {
+  async getKardexPorAlmacen(id: number, cod_emp: string, codSuc?: string, fechaDesde?: string, idFab?: number) {
   const producto = await this.productoRepository.findOne({ where: { id, codEmp: cod_emp } });
   if (!producto) {
     throw new NotFoundException(`El producto con ID ${id} no existe.`);
@@ -496,7 +496,23 @@ export class ProductosService {
     if (!codSuc || codSuc === 'TODOS') {
       throw new BadRequestException('Seleccione un almacén: cada almacén tiene su propio kardex.');
     }
-    const params: any[] = [id, codSuc];
+    // El kardex es de UN código de fábrica (ID_FAB). En el legacy un mismo producto
+    // (ID_PRO) agrupa códigos distintos: derecho e izquierdo, o varias marcas
+    // (p. ej. AMO-955 tiene 332154-RH/JSK, 332155-LH/JSK, 332154/GDST…). Sumarlos
+    // mezclaba stocks de piezas diferentes. Búsqueda avanzada también va por ID_FAB.
+    const fabs = await this.dataSource.query(
+      `SELECT ID_FAB as idFab FROM PROV_PRO WHERE ID_PRO = @0`, [id],
+    );
+    if (idFab === undefined) {
+      if (fabs.length !== 1) {
+        throw new BadRequestException('Seleccione el código de fábrica: este producto tiene varios.');
+      }
+      idFab = Number(fabs[0].idFab);
+    } else if (!fabs.some((f: any) => Number(f.idFab) === idFab)) {
+      throw new BadRequestException('Ese código de fábrica no pertenece al producto.');
+    }
+
+    const params: any[] = [id, codSuc, idFab];
     const sucFiltro = 'AND codSucFiltro = @1';
     let fechaFiltro = '';
 
@@ -547,7 +563,7 @@ export class ProductosService {
 
     const movimientos = await this.dataSource.query(`
       WITH productos_fab AS (
-        SELECT ID_FAB FROM PROV_PRO WHERE ID_PRO = @0
+        SELECT ID_FAB FROM PROV_PRO WHERE ID_PRO = @0 AND ID_FAB = @2
       )
       SELECT * FROM (
 
@@ -754,9 +770,8 @@ ${unionRegistro}
     const stock = await this.dataSource.query(`
       SELECT ISNULL(SUM(spp.CANTIDAD), 0) as cantidad
       FROM SUC_PRO_PROV spp
-      INNER JOIN PROV_PRO pp ON pp.ID_FAB = spp.ID_FAB
-      WHERE pp.ID_PRO = @0 AND spp.COD_SUC = @1
-    `, [id, codSuc]);
+      WHERE spp.ID_FAB = @0 AND spp.COD_SUC = @1
+    `, [idFab, codSuc]);
     const stockActual = Number(stock[0]?.cantidad ?? 0);
     let saldo = stockActual;
     for (const m of movimientos) {
@@ -767,17 +782,17 @@ ${unionRegistro}
     const info = await this.dataSource.query(`
       SELECT
         p.COD_PRO         as codSiam,
-        MAX(pp.COD_FAB)   as codFabrica,
-        MAX(pp.ID_FAB)    as idFab,
+        pp.COD_FAB        as codFabrica,
+        pp.ID_FAB         as idFab,
         p.DESC_PRO        as descripcion,
-        MAX(ma.NOM_MARCA) as marca
+        ISNULL(pr.NOM_PROV, ma.NOM_MARCA) as marca
       FROM PRODUCTO p
-      LEFT JOIN PROV_PRO pp ON pp.ID_PRO = p.ID_PRO
+      INNER JOIN PROV_PRO pp ON pp.ID_PRO = p.ID_PRO AND pp.ID_FAB = @1
+      LEFT JOIN PROVEEDOR pr ON pr.COD_PROV = pp.COD_PROV
       LEFT JOIN MODELO mo ON mo.COD_MODELO = p.COD_MOD
       LEFT JOIN MARCA ma ON ma.COD_MARCA = mo.COD_MARCA
       WHERE p.ID_PRO = @0
-      GROUP BY p.COD_PRO, p.DESC_PRO
-    `, [id]);
+    `, [id, idFab]);
 
     const movimientosLimpios = movimientos.map(({ codSucFiltro, ...resto }: any) => resto);
 

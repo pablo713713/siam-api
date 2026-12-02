@@ -174,7 +174,12 @@ export class ProductosController {
     @CurrentUser() user: JwtPayload,
     @Query('codSuc') codSuc?: string,
     @Query('fechaDesde') fechaDesde?: string,
+    @Query('idFab') idFabTxt?: string,
   ) {
+    const idFab = idFabTxt === undefined || idFabTxt === '' ? undefined : Number(idFabTxt);
+    if (idFab !== undefined && (!Number.isInteger(idFab) || idFab <= 0)) {
+      throw new BadRequestException('idFab debe ser un número entero');
+    }
     if (!codSuc || codSuc === 'TODOS') {
       throw new BadRequestException('Seleccione un almacén: cada almacén tiene su propio kardex.');
     }
@@ -182,7 +187,7 @@ export class ProductosController {
       throw new BadRequestException('fechaDesde debe tener el formato AAAA-MM-DD');
     }
     await this.kardexAcceso.exigir(user, codSuc);
-    return this.productosService.getKardexPorAlmacen(id, cod_emp, codSuc, fechaDesde);
+    return this.productosService.getKardexPorAlmacen(id, cod_emp, codSuc, fechaDesde, idFab);
   }
 
 @Get('stock-fab/:idFab')
