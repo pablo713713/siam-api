@@ -9,11 +9,13 @@ import { RegistrarPagoDto } from './dto/registrar-pago.dto';
 import { CreateDevolucionCreditoDto } from './dto/create-devolucion-credito.dto';
 import { TraspasoEstadosService } from '../productos/traspaso-estados.service';
 import { calcularCupo, CupoCredito, SQL_LIMITE_EFECTIVO } from './credito-cupo';
-import { UsuariosService } from '../usuarios/usuarios.service';
+import { UsuariosService, type Firmante } from '../usuarios/usuarios.service';
 import { AuditoriaService } from '../auditoria/auditoria.service';
 import { validarPreciosMinimos } from '../ventas/precio-minimo';
 import { PagosQrService } from '../pagos-qr/pagos-qr.service';
 import type { PagoDto } from '../pagos-qr/dto/pago.dto';
+import type { DescuentoCreditoDto } from './dto/registrar-pago.dto';
+import { repartirDescuento } from './descuento-credito';
 import {
   asegurarTablaRegistro, FilaRegistroDevolucion, guardarRegistroDevolucion, listarRegistroDevoluciones,
 } from '../devoluciones/registro-devolucion';
@@ -756,7 +758,10 @@ export class CreditosService {
       devoluciones: await listarRegistroDevoluciones(this.dataSource, 'CREDITO', cod_cre),
     };
   }
-    async pagoMultiple(cod_cli: number, codCreList: string[], cod_emp: string, cod_usu: string, pago?: PagoDto) {
+    async pagoMultiple(
+      cod_cli: number, codCreList: string[], cod_emp: string, cod_usu: string,
+      pago?: PagoDto, descuento?: DescuentoCreditoDto,
+    ) {
       if (!Array.isArray(codCreList) || codCreList.length === 0) {
         throw new BadRequestException('Debe seleccionar al menos un crédito');
       }
@@ -772,6 +777,19 @@ export class CreditosService {
         throw new BadRequestException('Este cliente no pertenece a su empresa');
       }
 
+      if (new Set(codCreList).size !== codCreList.length) {
+        throw new BadRequestException('Hay créditos repetidos en la selección');
+      }
+
+      // Descuento: firma el vendedor que registra (su contraseña) y se indica qué
+      // administrador lo autorizó. Se verifica antes de registrar nada.
+      let firmaDescuento: { vendedor: Firmante; admin: { cod_usu: string; nombreCompleto: string } } | null = null;
+      if (descuento) {
+        const vendedor = await this.usuariosService.verificarFirma(cod_usu, descuento.password_vendedor, cod_emp, null);
+        const admin = await this.usuariosService.usuarioConRol(descuento.cod_usu_admin, cod_emp, 'Administrador');
+        firmaDescuento = { vendedor, admin };
+      }
+
       // Pago por QR: firma el dueño de la cuenta antes de registrar nada
       const cuentaQr = await this.pagosQr.verificarCuenta(pago, cod_emp);
 
@@ -781,11 +799,13 @@ export class CreditosService {
 
       try {
         let totalAbonado = 0;
-        const detalles: { cod_cre: string; monto: number }[] = [];
+        const detalles: { cod_cre: string; monto: number; descuento: number }[] = [];
 
+        // 1. Leer y validar todos los créditos (con bloqueo) antes de pagar
+        const seleccion: { cod_cre: string; saldo: number }[] = [];
         for (const cod_cre of codCreList) {
           const credito = await queryRunner.query(`
-            SELECT SALDO, ESTADO, COD_CLI FROM CREDITO WHERE COD_CRE = @0
+            SELECT SALDO, ESTADO, COD_CLI FROM CREDITO WITH (UPDLOCK, HOLDLOCK) WHERE COD_CRE = @0
           `, [cod_cre]);
 
           if (credito.length === 0) {
@@ -802,6 +822,27 @@ export class CreditosService {
           if (saldo <= 0) {
             throw new BadRequestException(`El crédito ${cod_cre} no tiene saldo pendiente`);
           }
+          seleccion.push({ cod_cre, saldo });
+        }
+
+        // 2. Repartir el descuento entre los créditos, en proporción a su saldo
+        const totalCreditos = seleccion.reduce((s, c) => s + c.saldo, 0);
+        if (descuento && descuento.monto >= totalCreditos) {
+          throw new BadRequestException(
+            `El descuento (Bs ${descuento.monto.toFixed(2)}) debe ser menor que el total de los créditos `
+            + `(Bs ${totalCreditos.toFixed(2)}): el cliente tiene que pagar algo.`,
+          );
+        }
+        const partes = repartirDescuento(seleccion.map((c) => c.saldo), descuento?.monto ?? 0);
+        const fecha = new Date();
+        const obsDescuento = firmaDescuento
+          ? `Autorizó: ${firmaDescuento.admin.nombreCompleto}. Firmó: ${firmaDescuento.vendedor.nombreCompleto}.`
+            + (descuento?.motivo?.trim() ? ` ${descuento.motivo.trim()}` : '')
+          : null;
+
+        for (const [i, { cod_cre, saldo }] of seleccion.entries()) {
+          const parteDescuento = partes[i];
+          const pagado = Math.round((saldo - parteDescuento) * 100) / 100;
 
           // Generar N_PAGO dentro de la misma transacción
           const ultimoPago = await queryRunner.query(`
@@ -822,15 +863,34 @@ export class CreditosService {
             ) VALUES (
               @0, @1, @2, 0, @3, @4, @5, 'A', @3, @6
             )
-          `, [cod_cre, n_pago, saldo, new Date(), cod_usu, 'Pago múltiple', cuentaQr ? 'QR' : 'EFECTIVO']);
+          `, [
+            cod_cre, n_pago, pagado, fecha, cod_usu,
+            parteDescuento > 0 ? `Pago múltiple con descuento de Bs ${parteDescuento.toFixed(2)}` : 'Pago múltiple',
+            cuentaQr ? 'QR' : 'EFECTIVO',
+          ]);
 
-          await queryRunner.query(`
-            UPDATE CREDITO SET SALDO = 0, ESTADO = 'C' WHERE COD_CRE = @0
-          `, [cod_cre]);
+          if (parteDescuento > 0) {
+            // CD = cancelado con descuento. Se usan las columnas de descuento del legacy:
+            // TOTAL = pagos + descuento (igual que el sistema antiguo).
+            await queryRunner.query(`
+              UPDATE CREDITO
+              SET SALDO = 0, ESTADO = 'CD',
+                  descuento = ISNULL(descuento, 0) + @1,
+                  obs_desc = LEFT(@2, 150),
+                  fecha_desc = @3,
+                  cod_usu_desc = @4
+              WHERE COD_CRE = @0
+            `, [cod_cre, parteDescuento, obsDescuento, fecha, firmaDescuento!.vendedor.cod_usu]);
+          } else {
+            await queryRunner.query(`
+              UPDATE CREDITO SET SALDO = 0, ESTADO = 'C' WHERE COD_CRE = @0
+            `, [cod_cre]);
+          }
 
-          totalAbonado += saldo;
-          detalles.push({ cod_cre, monto: saldo });
+          totalAbonado += pagado;
+          detalles.push({ cod_cre, monto: pagado, descuento: parteDescuento });
         }
+        totalAbonado = Math.round(totalAbonado * 100) / 100;
 
         if (cuentaQr) {
           await this.pagosQr.registrar(queryRunner, {
@@ -843,9 +903,20 @@ export class CreditosService {
         await this.auditoria.registrar({
           cod_usu, modulo: 'PAGO', accion: 'PAGO_MULTIPLE', documento: String(cod_cli),
           descripcion: `Pago de Bs ${totalAbonado.toFixed(2)} que salda ${detalles.length} crédito(s) del cliente ${cod_cli}`
+            + (firmaDescuento && descuento
+              ? ` -descuento de Bs ${descuento.monto.toFixed(2)} sobre Bs ${totalCreditos.toFixed(2)}`
+                + ` -firmado por: ${firmaDescuento.vendedor.nombreCompleto || firmaDescuento.vendedor.alias}`
+                + ` -autorizado por: ${firmaDescuento.admin.nombreCompleto}`
+              : '')
             + this.pagosQr.sufijoAuditoria(cuentaQr),
           despues: {
-            cliente: cod_cli, totalAbonado, creditos: detalles, tipoPago: cuentaQr ? 'QR' : 'EFECTIVO',
+            cliente: cod_cli, totalAbonado, totalCreditos, creditos: detalles, tipoPago: cuentaQr ? 'QR' : 'EFECTIVO',
+            ...(firmaDescuento && descuento ? {
+              descuento: {
+                monto: descuento.monto, motivo: descuento.motivo ?? null,
+                firmadoPor: firmaDescuento.vendedor.cod_usu, autorizadoPor: firmaDescuento.admin.cod_usu,
+              },
+            } : {}),
             ...(cuentaQr ? { cuentaQr: cuentaQr.cod_usu, nombreCuentaQr: cuentaQr.nombreCompleto } : {}),
           },
         }, queryRunner);
@@ -854,9 +925,13 @@ export class CreditosService {
 
         return {
           totalAbonado,
+          totalCreditos,
+          descuento: descuento?.monto ?? 0,
           creditosPagados: detalles.length,
           detalles,
-          message: `${detalles.length} crédito(s) saldado(s) correctamente`,
+          message: descuento
+            ? `${detalles.length} crédito(s) cancelado(s) con descuento de Bs ${descuento.monto.toFixed(2)}`
+            : `${detalles.length} crédito(s) saldado(s) correctamente`,
         };
       } catch (err) {
         await queryRunner.rollbackTransaction();

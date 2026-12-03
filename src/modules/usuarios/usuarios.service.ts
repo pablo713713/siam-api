@@ -47,6 +47,15 @@ export class UsuariosService {
   }
 
   /** Usuarios activos de la empresa con un rol (combos de firma). */
+  /** Usuario activo de la empresa con un rol, sin pedir contraseña (p. ej. el admin que autorizó). */
+  async usuarioConRol(cod_usu: string, cod_emp: string, rol: string): Promise<{ cod_usu: string; nombreCompleto: string }> {
+    const { data } = await this.getUsuariosConRol(cod_emp, rol);
+    const u = (data as { codUsu: string; nomUsu: string | null; apUsu: string | null; alias: string }[])
+      .find((x) => x.codUsu === cod_usu);
+    if (!u) throw new BadRequestException(`El usuario seleccionado no es ${rol} de su empresa.`);
+    return { cod_usu: u.codUsu, nombreCompleto: `${u.nomUsu ?? ''} ${u.apUsu ?? ''}`.trim() || u.alias };
+  }
+
   async getUsuariosConRol(cod_emp: string, rol: string, excluir_cod_usu?: string) {
     const items = await this.dataSource.query(`
       SELECT DISTINCT

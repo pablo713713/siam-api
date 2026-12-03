@@ -44,14 +44,15 @@ export class ReportesService {
 
     const creditos = await manager
       .createQueryBuilder()
-      .select('ISNULL(SUM(c.TOTAL), 0)', 'total')
+      // CD = cancelado con descuento: el ingreso real es TOTAL − descuento
+      .select("ISNULL(SUM(c.TOTAL - CASE WHEN c.ESTADO = 'CD' THEN ISNULL(c.descuento, 0) ELSE 0 END), 0)", 'total')
       .addSelect('COUNT(c.COD_CRE)', 'cantidad')
       .from('CREDITO', 'c')
       .innerJoin('CLIENTE', 'cl', 'cl.cod_cli = c.COD_CLI')
       .innerJoin('SUCURSAL', 's', 's.COD_SUC = cl.COD_SUC')
       .where('c.FEC_INICIO >= :inicio', { inicio: dto.fecha_inicio })
       .andWhere('c.FEC_INICIO <= :fin', { fin: dto.fecha_fin })
-      .andWhere("c.ESTADO = 'C'")
+      .andWhere("c.ESTADO IN ('C', 'CD')")
       .andWhere('s.COD_EMP = :cod_emp', { cod_emp })
       .getRawOne();
 
@@ -66,7 +67,7 @@ export class ReportesService {
       .innerJoin('SUCURSAL', 's', 's.COD_SUC = cl.COD_SUC')
       .where('c.FEC_INICIO >= :inicio', { inicio: dto.fecha_inicio })
       .andWhere('c.FEC_INICIO <= :fin', { fin: dto.fecha_fin })
-      .andWhere("c.ESTADO = 'C'")
+      .andWhere("c.ESTADO IN ('C', 'CD')")
       .andWhere('s.COD_EMP = :cod_emp', { cod_emp })
       .getRawOne();
     const totalDevolucionesCredito = parseFloat(devolucionesCredito.total) || 0;
@@ -126,7 +127,7 @@ async getCostosMercancia(dto: RangoFechasDto, cod_emp: string) {
     .innerJoin('SUCURSAL', 's', 's.COD_SUC = cl.COD_SUC')
     .where('c.FEC_INICIO >= :inicio', { inicio: dto.fecha_inicio })
     .andWhere('c.FEC_INICIO <= :fin', { fin: dto.fecha_fin })
-    .andWhere("c.ESTADO = 'C'")
+    .andWhere("c.ESTADO IN ('C', 'CD')")
     .andWhere('s.COD_EMP = :cod_emp', { cod_emp })
     .getRawOne();
 
@@ -141,7 +142,7 @@ async getCostosMercancia(dto: RangoFechasDto, cod_emp: string) {
     .innerJoin('SUCURSAL', 's', 's.COD_SUC = cl.COD_SUC')
     .where('c.FEC_INICIO >= :inicio', { inicio: dto.fecha_inicio })
     .andWhere('c.FEC_INICIO <= :fin', { fin: dto.fecha_fin })
-    .andWhere("c.ESTADO = 'C'")
+    .andWhere("c.ESTADO IN ('C', 'CD')")
     .andWhere('s.COD_EMP = :cod_emp', { cod_emp })
     .getRawOne();
 

@@ -57,7 +57,11 @@ export class UsuariosController {
     if (tipo === 'cuenta-qr') {
       return this.usuariosService.getUsuariosConRol(cod_emp, this.usuariosService.rolCuentaQr);
     }
-    throw new BadRequestException('Tipo de rol no válido (revisor | cuenta-qr)');
+    // Administradores: quién autorizó un descuento en el pago de créditos
+    if (tipo === 'admin') {
+      return this.usuariosService.getUsuariosConRol(cod_emp, 'Administrador');
+    }
+    throw new BadRequestException('Tipo de rol no válido (revisor | cuenta-qr | admin)');
   }
 
   // Confirma la identidad del usuario en sesión pidiéndole de nuevo su contraseña

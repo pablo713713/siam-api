@@ -86,6 +86,6 @@ export class CreditosController {
     @CurrentUser('cod_usu') cod_usu: string,
     @CodEmp() cod_emp: string,
   ) {
-    return this.creditosService.pagoMultiple(Number(cod_cli), dto.cod_cre, cod_emp, cod_usu, dto.pago);
+    return this.creditosService.pagoMultiple(Number(cod_cli), dto.cod_cre, cod_emp, cod_usu, dto.pago, dto.descuento);
   }
 }
