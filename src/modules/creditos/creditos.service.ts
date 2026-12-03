@@ -309,7 +309,11 @@ export class CreditosService {
         FROM DET_DEVOLUCION_CREDITO
         GROUP BY COD_CRE
       ) dev ON dev.COD_CRE = c.COD_CRE
-      WHERE c.SALDO > 0
+      -- Misma regla que la ficha del cliente, la deuda y los pagos: solo ESTADO = 'A'.
+      -- Antes era SALDO > 0 y aparecían créditos cancelados (C) a los que el
+      -- sistema antiguo no les bajó el saldo a 0 (p. ej. pagados completos con saldo 150).
+      WHERE c.ESTADO = 'A'
+        AND c.SALDO > 0
         AND s.COD_EMP = @0
       ORDER BY c.FEC_FIN ASC
     `, [cod_emp]);
