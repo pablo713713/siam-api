@@ -123,46 +123,11 @@ No afecta ni modifica la base de datos legacy de ninguna forma; es un componente
 
 ### 3. Crear el catálogo y los índices Full-Text
 
-Ejecutar en SSMS sobre la base `BDSIAM`, en orden:
+Ya no se crean a mano: están en el **bloque 15 de `sql/siam_scripts.sql`**, que busca solo el nombre de la llave primaria de cada tabla (cambia de una base a otra) y no hace nada si los índices ya existen. Se crean en `PRODUCTO` (`COD_PRO`, `DESC_PRO`), `MARCA` (`NOM_MARCA`) y `MODELO` (`NOM_MODELO`), en español, con `STOPLIST = OFF` y actualización automática.
 
-```sql
--- Catálogo (contenedor de los índices)
-CREATE FULLTEXT CATALOG ftCatalogSiam AS DEFAULT;
-GO
+`STOPLIST = OFF` es importante: evita que SQL Server ignore palabras consideradas "comunes" (artículos, preposiciones), lo que podría omitir resultados válidos en descripciones de productos.
 
--- Índice en PRODUCTO (DESC_PRO y COD_PRO)
-CREATE FULLTEXT INDEX ON PRODUCTO(DESC_PRO, COD_PRO)
-KEY INDEX PK__PRODUCTO__20AF98FDF84FA07C
-ON ftCatalogSiam
-WITH STOPLIST = OFF;
-GO
-
--- Índice en MARCA (NOM_MARCA)
-CREATE FULLTEXT INDEX ON MARCA(NOM_MARCA)
-KEY INDEX PK__MARCA__0CBAE877
-ON ftCatalogSiam
-WITH STOPLIST = OFF;
-GO
-
--- Índice en MODELO (NOM_MODELO)
-CREATE FULLTEXT INDEX ON MODELO(NOM_MODELO)
-KEY INDEX PK__MODELO__0EA330E9
-ON ftCatalogSiam
-WITH STOPLIST = OFF;
-GO
-```
-
-`WITH STOPLIST = OFF` es importante: evita que SQL Server ignore palabras consideradas "comunes" (artículos, preposiciones), lo que podría omitir resultados válidos en descripciones de productos.
-
-Si los nombres de los índices PK (`PK__PRODUCTO__...`, `PK__MARCA__...`, `PK__MODELO__...`) son distintos en otra instancia, obtenerlos con:
-
-```sql
-SELECT t.name AS tabla, i.name AS indice
-FROM sys.indexes i
-INNER JOIN sys.tables t ON t.object_id = i.object_id
-WHERE i.is_primary_key = 1
-AND t.name IN ('PRODUCTO', 'MARCA', 'MODELO')
-```
+Si Full-Text no está instalado, el bloque 15 lo avisa con un mensaje y el resto del archivo se aplica igual; después de instalarlo, basta con volver a ejecutar ese bloque.
 
 ### 4. Verificar que los índices quedaron activos
 
@@ -178,6 +143,22 @@ Debe devolver `PRODUCTO`, `MARCA` y `MODELO` con `is_enabled = 1`.
 ### Notas sobre el uso en el backend
 
 Las queries usan `CONTAINS(columna, '"texto*"')` en lugar de `LIKE '%texto%'`. La sintaxis con comillas y asterisco (`"texto*"`) es búsqueda por prefijo de palabra — encuentra cualquier palabra que *empiece* con ese texto, no cualquier substring en cualquier posición como hacía `LIKE`. En la práctica cubre el mismo caso de uso (buscar "SUSP" encuentra "SUSPENSIÓN"), y además es case-insensitive y accent-insensitive sin necesidad de `COLLATE` explícito.
+
+---
+
+## Instalar en una base nueva (por ejemplo, la copia de producción)
+
+Para dejar funcionando SIAM sobre una base del sistema antiguo que todavía no tiene nada del sistema nuevo (por ejemplo, una restauración del `.bak` de la empresa). En SSMS, conectado con un usuario administrador de la instancia (Autenticación de Windows) y con la base elegida en el combo de bases:
+
+1. **`sql/siam_scripts.sql`** — ejecutar el archivo completo de una vez. Crea las tablas `SISTEMA_*` y `CLIENTE_EXTENSION`, los roles, la configuración de almacenes y los índices Full-Text. Se puede ejecutar más de una vez: solo crea lo que falta. No modifica tablas legacy.
+2. **`sql/admin_inicial.sql`** — escribir el alias de quien será el primer administrador (un usuario activo de la empresa 001) y ejecutar. Ese administrador asigna después el resto de los roles desde SIAM.
+3. **Usuario de la aplicación** — la base restaurada trae los usuarios de producción, no `siam_user`. Darle acceso:
+   ```sql
+   CREATE USER siam_user FOR LOGIN siam_user;
+   ALTER ROLE db_owner ADD MEMBER siam_user;
+   ```
+4. **`sql/verificar_instalacion.sql`** — debe terminar con `faltan = 0`. Si algo falta, el detalle dice qué ejecutar.
+5. En el `.env` del backend, apuntar `DB_NAME` a la base nueva y reiniciar el backend.
 
 ---
 
@@ -206,7 +187,7 @@ Creá el archivo `.env` en la raíz del proyecto:
 ```dotenv
 DB_HOST=localhost
 DB_PORT=1433
-DB_NAME=BDSIAM
+DB_NAME=BDSIAM          # nombre de la base a usar (por ejemplo BDSIAM_PROD)
 DB_USER=siam_user
 DB_PASSWORD=Siam2024!
 JWT_SECRET=siam_secret_super_seguro

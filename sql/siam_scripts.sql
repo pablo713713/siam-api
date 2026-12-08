@@ -12,7 +12,15 @@
    Al agregar un script nuevo: añadirlo AL FINAL como un bloque numerado y
    anotarlo en el índice.
 
+   Instalación en una base nueva (por ejemplo, la copia de producción):
+     ejecutar este archivo completo de una sola vez, luego sql/admin_inicial.sql
+     y por último sql/verificar_instalacion.sql. Ver "Instalar en una base nueva"
+     en el README.
+
    Índice
+     0. Tablas base de roles, almacenes asignados y perfil extendido de clientes
+        (SISTEMA_ROLES, SISTEMA_USUARIO_ROL, SISTEMA_USUARIO_ALMACEN,
+        CLIENTE_EXTENSION) + rol Administrador
      1. Roles para traspasos (Encargado de Almacen, Vendedor)
      2. SISTEMA_TRASPASO_AUTORIZACION (firma digital de traspasos)
      3. Ejemplo: asignar rol y almacén a un encargado (comentado)
@@ -29,7 +37,82 @@
     13. Rol Acceso al Kardex + SISTEMA_USUARIO_KARDEX (almacenes cuyo kardex ve cada usuario)
     14. SISTEMA_ALMACEN_CONFIG (kardex / traspaso interno / traspaso externo por almacén)
         + tipo de traspaso EXTERNO (actualiza CK_STA_TIPO)
+    15. Búsqueda de texto (Full-Text) sobre PRODUCTO, MARCA y MODELO
    ============================================================================= */
+
+/* =============================================================================
+   0. Tablas base del sistema nuevo
+   Estas cuatro tablas existían en la base de desarrollo pero no en ningún
+   script: se crearon al inicio del proyecto. Van primero porque los bloques
+   siguientes insertan roles y asignan almacenes. La definición es la misma que
+   tiene hoy la base de desarrollo (mismas columnas, valores por defecto y
+   restricciones).
+     SISTEMA_ROLES            catálogo de roles (Administrador, Vendedor, ...)
+     SISTEMA_USUARIO_ROL      roles de cada usuario
+     SISTEMA_USUARIO_ALMACEN  almacenes a cargo de cada encargado
+     CLIENTE_EXTENSION        límite de crédito y datos extra del cliente
+   ============================================================================= */
+
+IF OBJECT_ID('dbo.SISTEMA_ROLES', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.SISTEMA_ROLES (
+        id          INT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+        nombre      VARCHAR(50)  NOT NULL UNIQUE,
+        descripcion VARCHAR(200) NULL,
+        activo      BIT          NOT NULL DEFAULT (1),
+        createdAt   DATETIME2(7) NOT NULL DEFAULT (GETDATE()),
+        updatedAt   DATETIME2(7) NOT NULL DEFAULT (GETDATE())
+    );
+END
+GO
+
+IF OBJECT_ID('dbo.SISTEMA_USUARIO_ROL', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.SISTEMA_USUARIO_ROL (
+        id         INT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+        cod_usu    VARCHAR(7)   NOT NULL,
+        id_rol     INT          NOT NULL,
+        asignadoAt DATETIME2(7) NOT NULL DEFAULT (GETDATE()),
+        CONSTRAINT UQ_SUROL_USU_ROL UNIQUE (cod_usu, id_rol),
+        CONSTRAINT FK_SUROL_ROL FOREIGN KEY (id_rol) REFERENCES dbo.SISTEMA_ROLES (id)
+    );
+END
+GO
+
+IF OBJECT_ID('dbo.SISTEMA_USUARIO_ALMACEN', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.SISTEMA_USUARIO_ALMACEN (
+        id        INT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+        cod_usu   VARCHAR(7)   NOT NULL,
+        cod_suc   VARCHAR(5)   NOT NULL,
+        activo    BIT          NOT NULL DEFAULT (1),
+        createdAt DATETIME2(7) NOT NULL DEFAULT (GETDATE()),
+        CONSTRAINT UQ_USU_ALM UNIQUE (cod_usu, cod_suc)
+    );
+END
+GO
+
+IF OBJECT_ID('dbo.CLIENTE_EXTENSION', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.CLIENTE_EXTENSION (
+        id                  INT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+        cod_cli             INT          NOT NULL UNIQUE,
+        acepta_devoluciones BIT          NOT NULL DEFAULT (1),
+        limite_credito      MONEY        NULL,
+        nivel_fidelidad     INT          NOT NULL DEFAULT (0),
+        observaciones       VARCHAR(500) NULL,
+        createdAt           DATETIME2(7) NOT NULL DEFAULT (GETDATE()),
+        updatedAt           DATETIME2(7) NOT NULL DEFAULT (GETDATE())
+    );
+END
+GO
+
+IF NOT EXISTS (SELECT 1 FROM dbo.SISTEMA_ROLES WHERE nombre = 'Administrador')
+    INSERT INTO dbo.SISTEMA_ROLES (nombre, descripcion, activo, createdAt, updatedAt)
+    VALUES ('Administrador',
+            'Acceso completo: usuarios, roles, almacenes, auditoría y reportes',
+            1, GETDATE(), GETDATE());
+GO
 
 /* =============================================================================
    1. Roles para traspasos
@@ -599,5 +682,65 @@ BEGIN
     ALTER TABLE dbo.SISTEMA_TRASPASO_AUTORIZACION DROP CONSTRAINT CK_STA_TIPO;
     ALTER TABLE dbo.SISTEMA_TRASPASO_AUTORIZACION ADD CONSTRAINT CK_STA_TIPO
         CHECK (TIPO IN ('INGRESO_TIENDA', 'SALIDA_VENTA', 'ENTRE_ALMACENES', 'DEVOLUCION', 'EXTERNO'));
+END
+GO
+
+/* =============================================================================
+   15. Búsqueda de texto (Full-Text) sobre PRODUCTO, MARCA y MODELO
+   La búsqueda de productos usa CONTAINS(...), que exige estos índices: sin
+   ellos la búsqueda falla con error. Antes se creaban a mano siguiendo el
+   README; ahora quedan en este bloque.
+
+   Requisito: el componente "Full-Text and Semantic Extractions for Search"
+   instalado en la instancia (ver README). Si no está, el bloque avisa con un
+   mensaje y no hace nada; el resto del archivo igual se aplica.
+
+   El nombre de la llave primaria de cada tabla lo genera SQL Server y cambia
+   de una base a otra, por eso se busca en el momento. Mismas opciones que la
+   base de desarrollo: idioma español, sin lista de palabras ignoradas y con
+   actualización automática.
+   ============================================================================= */
+
+IF FULLTEXTSERVICEPROPERTY('IsFullTextInstalled') = 1
+   AND NOT EXISTS (SELECT 1 FROM sys.fulltext_catalogs WHERE name = 'ftCatalogSiam')
+    EXEC ('CREATE FULLTEXT CATALOG ftCatalogSiam WITH ACCENT_SENSITIVITY = ON AS DEFAULT');
+GO
+
+IF FULLTEXTSERVICEPROPERTY('IsFullTextInstalled') = 0
+    PRINT 'AVISO bloque 15: Full-Text Search no está instalado en esta instancia. La búsqueda de productos no funcionará hasta instalarlo y volver a ejecutar este bloque.';
+ELSE
+BEGIN
+    DECLARE @tabla SYSNAME, @columnas NVARCHAR(200), @pk SYSNAME, @sql NVARCHAR(MAX);
+    DECLARE ft CURSOR LOCAL FAST_FORWARD FOR
+        SELECT tabla, columnas FROM (VALUES
+            (N'PRODUCTO', N'COD_PRO LANGUAGE ''Spanish'', DESC_PRO LANGUAGE ''Spanish'''),
+            (N'MARCA',    N'NOM_MARCA LANGUAGE ''Spanish'''),
+            (N'MODELO',   N'NOM_MODELO LANGUAGE ''Spanish''')
+        ) AS t (tabla, columnas);
+    OPEN ft;
+    FETCH NEXT FROM ft INTO @tabla, @columnas;
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        IF NOT EXISTS (SELECT 1 FROM sys.fulltext_indexes WHERE object_id = OBJECT_ID(N'dbo.' + @tabla))
+        BEGIN
+            SET @pk = NULL;
+            SELECT @pk = name FROM sys.indexes
+            WHERE object_id = OBJECT_ID(N'dbo.' + @tabla) AND is_primary_key = 1;
+
+            IF @pk IS NULL
+                PRINT 'AVISO bloque 15: ' + @tabla + ' no tiene llave primaria; no se puede crear su índice Full-Text.';
+            ELSE
+            BEGIN
+                SET @sql = N'CREATE FULLTEXT INDEX ON dbo.' + QUOTENAME(@tabla) + N' (' + @columnas + N')'
+                         + N' KEY INDEX ' + QUOTENAME(@pk) + N' ON ftCatalogSiam'
+                         + N' WITH (CHANGE_TRACKING = AUTO, STOPLIST = OFF)';
+                EXEC sp_executesql @sql;
+                PRINT 'Bloque 15: índice Full-Text creado en ' + @tabla + ' (se llena en segundo plano).';
+            END
+        END
+        FETCH NEXT FROM ft INTO @tabla, @columnas;
+    END
+    CLOSE ft;
+    DEALLOCATE ft;
 END
 GO
