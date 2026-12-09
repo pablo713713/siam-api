@@ -21,13 +21,6 @@ import { ALMACENES_AUTORIZADOS_MAC, COD_SUC_PRINCIPAL } from '../almacenes/almac
 import { AlmacenConfigService } from '../almacenes/almacen-config.service';
 export { ALMACENES_AUTORIZADOS_MAC, COD_SUC_PRINCIPAL };
 
-// Almacenes que están DENTRO de la tienda (incluye al principal).
-// Define el tipo de traspaso y quién firma. Ampliar cuando se registren más.
-export const ALMACENES_TIENDA = [
-  '00011', // MOTOR ZONE (principal)
-  '00005', // ALMACEN II
-];
-
 // Rol que puede registrar traspasos desde sus almacenes asignados
 export const ROL_ENCARGADO_ALMACEN = 'Encargado de Almacen';
 const ROLES_PUEDEN_TRASPASAR = [ROL_ENCARGADO_ALMACEN, 'Administrador'];
@@ -52,10 +45,16 @@ export type ModalidadTraspaso = 'INTERNO' | 'EXTERNO';
  *                     `reposicion`, o de un almacén externo a otro de la tienda).
  *                     Firma el encargado.
  *  - ENTRE_ALMACENES: cualquier otro caso. Firma el encargado.
+ *
+ * `tienda` son los almacenes que están en el mismo lugar que MOTOR ZONE: los que
+ * el Administrador marcó con "Traspaso interno" en Administración → Almacenes.
+ * Ya no hay una lista fija en el código.
  */
-export function calcularTipoTraspaso(origen: string, destino: string, reposicion = false): TipoTraspaso {
-  const origenEnTienda = ALMACENES_TIENDA.includes(origen);
-  const destinoEnTienda = ALMACENES_TIENDA.includes(destino);
+export function calcularTipoTraspaso(
+  origen: string, destino: string, tienda: readonly string[], reposicion = false,
+): TipoTraspaso {
+  const origenEnTienda = tienda.includes(origen);
+  const destinoEnTienda = tienda.includes(destino);
   if (destino === COD_SUC_PRINCIPAL && origen !== COD_SUC_PRINCIPAL) {
     return reposicion ? 'INGRESO_TIENDA' : 'SALIDA_VENTA';
   }
@@ -441,7 +440,7 @@ export class ProductosService {
         FROM DET_VENTA dv
         INNER JOIN VENTA v ON v.COD_VENTA = dv.COD_VENTA
         WHERE dv.ID_FAB = pp.ID_FAB
-          AND s.COD_SUC = '00011'          -- las ventas salen de MOTOR ZONE (BUG-F8.1)
+          AND s.COD_SUC = '${COD_SUC_PRINCIPAL}'          -- las ventas salen de MOTOR ZONE (BUG-F8.1)
           AND v.ESTADO IN ('P', 'C', 'D')
       ) ultimaVenta
       WHERE pp.ID_PRO = @0
@@ -654,7 +653,7 @@ export class ProductosService {
           dv.CANTIDAD             as salida,
           0                       as existencia,
           -- BUG-F8.1: las ventas descuentan de MOTOR ZONE, no de la sucursal del usuario
-          '00011'                 as codSucFiltro,
+          '${COD_SUC_PRINCIPAL}'   as codSucFiltro,
           CAST(NULL AS VARCHAR(50)) as sucursal,  -- no hay otro almacén
           ISNULL(u.NOM_USU + ' ' + u.AP_USU, v.COD_USU) as usuario,
           ISNULL(c.RAZON_SOCIAL, c.NOM_CLI + ' ' + c.APE_CLI) as cliente,
@@ -663,7 +662,7 @@ export class ProductosService {
         INNER JOIN VENTA v ON v.COD_VENTA = dv.COD_VENTA
         INNER JOIN PROV_PRO pp ON pp.ID_FAB = dv.ID_FAB
         INNER JOIN USUARIO u ON u.COD_USU = v.COD_USU
-        LEFT JOIN SUCURSAL s ON s.COD_SUC = '00011'
+        LEFT JOIN SUCURSAL s ON s.COD_SUC = '${COD_SUC_PRINCIPAL}'
         LEFT JOIN CLIENTE c ON c.cod_cli = v.COD_CLI
         WHERE dv.ID_FAB IN (SELECT ID_FAB FROM productos_fab)
         -- la preventa (P) ya descuenta stock; la anulada (A) lo devolvió
@@ -683,7 +682,7 @@ export class ProductosService {
           dc.CANTIDAD             as salida,
           0                       as existencia,
           -- el crédito guarda de qué almacén salió (MOTOR ZONE en los nuevos)
-          ISNULL(cr.COD_SUC, '00011') as codSucFiltro,
+          ISNULL(cr.COD_SUC, '${COD_SUC_PRINCIPAL}') as codSucFiltro,
           CAST(NULL AS VARCHAR(50)) as sucursal,  -- no hay otro almacén
           ISNULL(u.NOM_USU + ' ' + u.AP_USU, cr.COD_USU) as usuario,
           ISNULL(c.RAZON_SOCIAL, c.NOM_CLI + ' ' + c.APE_CLI) as cliente,
@@ -692,7 +691,7 @@ export class ProductosService {
         INNER JOIN CREDITO cr ON cr.COD_CRE = dc.COD_CRE
         INNER JOIN PROV_PRO pp ON pp.ID_FAB = dc.ID_FAB
         LEFT JOIN USUARIO u ON u.COD_USU = cr.COD_USU
-        LEFT JOIN SUCURSAL s ON s.COD_SUC = ISNULL(cr.COD_SUC, '00011')
+        LEFT JOIN SUCURSAL s ON s.COD_SUC = ISNULL(cr.COD_SUC, '${COD_SUC_PRINCIPAL}')
         LEFT JOIN CLIENTE c ON c.cod_cli = cr.COD_CLI
         WHERE dc.ID_FAB IN (SELECT ID_FAB FROM productos_fab)
         -- antes se excluían los créditos abiertos (A), pero su stock ya salió
@@ -712,7 +711,7 @@ export class ProductosService {
           0                       as existencia,
           -- Solo lo que no está en SISTEMA_DEVOLUCION_REGISTRO (devoluciones legacy):
           -- la BD legacy no guarda el almacén, se asume MOTOR ZONE (destino por defecto)
-          '00011'                 as codSucFiltro,
+          '${COD_SUC_PRINCIPAL}'   as codSucFiltro,
           CAST(NULL AS VARCHAR(50)) as sucursal,  -- no hay otro almacén
           ISNULL(u.NOM_USU + ' ' + u.AP_USU, d.COD_USU) as usuario,
           NULL                    as cliente,
@@ -722,7 +721,7 @@ export class ProductosService {
         INNER JOIN PROV_PRO pp ON pp.ID_FAB = dd.ID_FAB
         INNER JOIN VENTA v ON v.COD_VENTA = d.COD_VENTA
         LEFT JOIN USUARIO u ON u.COD_USU = d.COD_USU
-        LEFT JOIN SUCURSAL s ON s.COD_SUC = '00011'
+        LEFT JOIN SUCURSAL s ON s.COD_SUC = '${COD_SUC_PRINCIPAL}'
         WHERE dd.ID_FAB IN (SELECT ID_FAB FROM productos_fab)
           AND dd.CANTIDAD ${regContado} > 0
 
@@ -739,7 +738,7 @@ export class ProductosService {
           ddc.CANTIDAD            as entrada,
           0                       as salida,
           0                       as existencia,
-          '00011'                 as codSucFiltro,
+          '${COD_SUC_PRINCIPAL}'   as codSucFiltro,
           CAST(NULL AS VARCHAR(50)) as sucursal,  -- no hay otro almacén
           ISNULL(u.NOM_USU + ' ' + u.AP_USU, dvc.COD_USU) as usuario,
           ISNULL(c.RAZON_SOCIAL, c.NOM_CLI + ' ' + c.APE_CLI) as cliente,
@@ -749,7 +748,7 @@ export class ProductosService {
         INNER JOIN PROV_PRO pp ON pp.ID_FAB = ddc.ID_FAB
         INNER JOIN CREDITO cr ON cr.COD_CRE = dvc.COD_CRE
         LEFT JOIN USUARIO u ON u.COD_USU = dvc.COD_USU
-        LEFT JOIN SUCURSAL s ON s.COD_SUC = '00011'
+        LEFT JOIN SUCURSAL s ON s.COD_SUC = '${COD_SUC_PRINCIPAL}'
         LEFT JOIN CLIENTE c ON c.cod_cli = cr.COD_CLI
         WHERE ddc.ID_FAB IN (SELECT ID_FAB FROM productos_fab)
           ${regCredito}
@@ -829,7 +828,7 @@ ${unionRegistro}
     `, [idFab]);
 
     const totalStock = stock.reduce((sum: number, s: any) => sum + Number(s.cantidad), 0);
-    const stockMotorZone = stock.find((s: any) => s.codSuc === '00011')?.cantidad ?? 0;
+    const stockMotorZone = stock.find((s: any) => s.codSuc === COD_SUC_PRINCIPAL)?.cantidad ?? 0;
 
     return {
       idFab,
@@ -1159,7 +1158,8 @@ ${unionRegistro}
       interno: { origenes: mios(interno), destinos: interno },
       externo: { origenes: externo, destinos: mios(externo) },
       almacenPrincipal: COD_SUC_PRINCIPAL,
-      almacenesTienda: ALMACENES_TIENDA,
+      // La tienda = almacenes con traspaso interno (los configura el Administrador)
+      almacenesTienda: interno.map((a) => a.codSuc.trim()),
     };
   }
 
@@ -1224,7 +1224,7 @@ ${unionRegistro}
     // 4. Tipo de traspaso y firma (siempre obligatoria)
     const tipo: TipoTraspaso = modalidad === 'EXTERNO'
       ? 'EXTERNO'
-      : calcularTipoTraspaso(cod_suc_ori, cod_suc_des, dto.reposicion === true);
+      : calcularTipoTraspaso(cod_suc_ori, cod_suc_des, habilitados, dto.reposicion === true);
     if (!dto.password_firma) {
       throw new BadRequestException('Debe firmar el traspaso ingresando la contraseña.');
     }

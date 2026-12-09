@@ -8,8 +8,7 @@ import { validarPreciosMinimos } from '../ventas/precio-minimo';
 import {
   asegurarTablaRegistro, FilaRegistroDevolucion, guardarRegistroDevolucion,
 } from './registro-devolucion';
-
-const COD_SUC_MOTORZONE = '00011';
+import { COD_SUC_PRINCIPAL as COD_SUC_MOTORZONE } from '../almacenes/almacenes.constants';
 
 @Injectable()
 export class DevolucionesService {

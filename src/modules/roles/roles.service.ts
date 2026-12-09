@@ -49,18 +49,19 @@ export class RolesService {
     return rol;
   }
 
-  // HU-2.01 — Actualizar rol
+  // HU-2.01 — Actualizar rol: solo la descripción. El nombre no se puede cambiar
+  // porque el código reconoce los roles por su nombre.
   async update(id: number, dto: UpdateRolDto): Promise<SistemaRol> {
     const rol = await this.findOne(id);
-    if (dto.nombre && dto.nombre !== rol.nombre) {
-      const existe = await this.rolRepository.findOne({
-        where: { nombre: dto.nombre },
-      });
-      if (existe) {
-        throw new ConflictException(`El rol "${dto.nombre}" ya existe`);
-      }
+    if (dto.nombre !== undefined && dto.nombre.trim() !== rol.nombre) {
+      throw new BadRequestException(
+        `El nombre del rol "${rol.nombre}" no se puede cambiar: el sistema lo usa para dar los permisos. Solo se puede editar la descripción.`,
+      );
     }
-    Object.assign(rol, dto);
+    if (dto.descripcion !== undefined) {
+      const descripcion = dto.descripcion.trim();
+      rol.descripcion = (descripcion === '' ? null : descripcion) as string;
+    }
     return this.rolRepository.save(rol);
   }
 

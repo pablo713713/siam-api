@@ -15,5 +15,7 @@ export const ALMACENES_AUTORIZADOS_MAC = [
   '00014', // DEPTO ROD ZONE (DEPOSITO ROD ZONE)
 ];
 
-// Almacén principal: único desde el que se puede vender (empresa 001)
-export const COD_SUC_PRINCIPAL = '00011'; // MOTOR ZONE
+// Almacén principal: único desde el que se puede vender (empresa 001).
+// Es el ÚNICO lugar donde está escrito: todo el backend lo importa de aquí.
+export const COD_SUC_PRINCIPAL = '00011';
+export const NOM_SUC_PRINCIPAL = 'MOTOR ZONE';
