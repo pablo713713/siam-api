@@ -11,6 +11,7 @@ import { SistemaUsuarioRol } from './entities/sistema-usuario-rol.entity';
 import { CreateRolDto } from './dto/create-rol.dto';
 import { UpdateRolDto } from './dto/update-rol.dto';
 import { AsignarRolDto } from './dto/asignar-rol.dto';
+import { esRolDelSistema } from './roles-sistema';
 
 @Injectable()
 export class RolesService {
@@ -34,10 +35,12 @@ export class RolesService {
   }
 
   // HU-2.02 — Listar todos los roles
-  async findAll(): Promise<SistemaRol[]> {
-    return this.rolRepository.find({
+  // `sistema`: el código depende de ese rol (no se puede renombrar ni eliminar)
+  async findAll(): Promise<(SistemaRol & { sistema: boolean })[]> {
+    const roles = await this.rolRepository.find({
       order: { nombre: 'ASC' },
     });
+    return roles.map((r) => ({ ...r, sistema: esRolDelSistema(r.nombre) }));
   }
 
   // HU-2.01 — Obtener un rol por ID
@@ -68,6 +71,11 @@ export class RolesService {
   // HU-2.01 — Eliminar rol (soft delete via activo)
   async remove(id: number): Promise<{ message: string }> {
     const rol = await this.findOne(id);
+    if (esRolDelSistema(rol.nombre)) {
+      throw new BadRequestException(
+        `El rol "${rol.nombre}" es del sistema y no se puede eliminar: el sistema lo usa para dar los permisos.`,
+      );
+    }
     rol.activo = false;
     await this.rolRepository.save(rol);
     return { message: `Rol "${rol.nombre}" desactivado correctamente` };
