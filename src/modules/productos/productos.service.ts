@@ -18,11 +18,12 @@ import { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 
 // Las constantes viven en almacenes.constants (se re-exportan por compatibilidad)
 import { ALMACENES_AUTORIZADOS_MAC, COD_SUC_PRINCIPAL } from '../almacenes/almacenes.constants';
+import { ROL_ENCARGADO_ALMACEN } from '../roles/roles-sistema';
 import { AlmacenConfigService } from '../almacenes/almacen-config.service';
 export { ALMACENES_AUTORIZADOS_MAC, COD_SUC_PRINCIPAL };
 
 // Rol que puede registrar traspasos desde sus almacenes asignados
-export const ROL_ENCARGADO_ALMACEN = 'Encargado de Almacen';
+export { ROL_ENCARGADO_ALMACEN };
 const ROLES_PUEDEN_TRASPASAR = [ROL_ENCARGADO_ALMACEN, 'Administrador'];
 
 export type TipoTraspaso = 'INGRESO_TIENDA' | 'SALIDA_VENTA' | 'ENTRE_ALMACENES' | 'DEVOLUCION' | 'EXTERNO';

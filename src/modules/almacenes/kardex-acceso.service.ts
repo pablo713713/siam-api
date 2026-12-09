@@ -9,8 +9,9 @@ import {
 import { DataSource } from 'typeorm';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { AlmacenConfigService } from './almacen-config.service';
+import { ROL_KARDEX } from '../roles/roles-sistema';
 
-export const ROL_KARDEX = 'Acceso al Kardex';
+export { ROL_KARDEX };
 
 export interface AlmacenKardex {
   codSuc: string;

@@ -47,3 +47,42 @@ describe('RolesService.update — solo la descripción', () => {
     expect(r.descripcion).toBeNull();
   });
 });
+
+describe('RolesService — roles del sistema', () => {
+  it('no deja eliminar un rol del sistema', async () => {
+    const { svc, guardado } = servicio({
+      id: 1,
+      nombre: 'Administrador',
+      activo: true,
+    });
+    await expect(svc.remove(1)).rejects.toBeInstanceOf(BadRequestException);
+    expect(guardado).toHaveLength(0);
+  });
+
+  it('sí deja eliminar un rol creado por el administrador', async () => {
+    const { svc, guardado } = servicio({
+      id: 9,
+      nombre: 'Supervisor',
+      activo: true,
+    });
+    await svc.remove(9);
+    expect(guardado[0].activo).toBe(false);
+  });
+
+  it('marca cuáles son del sistema al listar', async () => {
+    const repoRol = {
+      find: jest.fn().mockResolvedValue([
+        { id: 1, nombre: 'Administrador' },
+        { id: 9, nombre: 'Supervisor' },
+        { id: 3, nombre: 'Cuenta QR' },
+      ]),
+    } as unknown as Repository<SistemaRol>;
+    const svc = new RolesService(repoRol, {} as Repository<SistemaUsuarioRol>);
+    const lista = await svc.findAll();
+    expect(lista.map((r) => [r.nombre, r.sistema])).toEqual([
+      ['Administrador', true],
+      ['Supervisor', false],
+      ['Cuenta QR', true],
+    ]);
+  });
+});
