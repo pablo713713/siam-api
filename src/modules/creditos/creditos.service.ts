@@ -19,8 +19,8 @@ import { repartirDescuento } from './descuento-credito';
 import {
   asegurarTablaRegistro, FilaRegistroDevolucion, guardarRegistroDevolucion, listarRegistroDevoluciones,
 } from '../devoluciones/registro-devolucion';
+import { COD_SUC_PRINCIPAL as COD_SUC_MOTORZONE } from '../almacenes/almacenes.constants';
 
-const COD_SUC_MOTORZONE = '00011';
 const PLAZO_DEFAULT_SEMANAS = 4;
 
 @Injectable()

@@ -1,6 +1,10 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { listarRegistroDevoluciones } from '../devoluciones/registro-devolucion';
+import {
+  COD_SUC_PRINCIPAL,
+  NOM_SUC_PRINCIPAL,
+} from '../almacenes/almacenes.constants';
 
 export const TIPOS_DOCUMENTO_KARDEX = [
   'VENTA', 'CREDITO', 'REMISION_ENTRADA', 'REMISION_SALIDA', 'INVENTARIO',
@@ -99,7 +103,7 @@ export class KardexDocumentoService {
       tipo: 'VENTA', codigo: v.codigo, fecha: v.fecha, estado: estados[v.estado] ?? v.estado,
       usuario: { codUsu: v.codUsu, nombre: v.nomUsu },
       cliente: v.codCli != null ? { codCli: Number(v.codCli), nombre: v.nomCli, ciNit: v.ciNit } : null,
-      destino: { codSuc: '00011', nomSuc: 'MOTOR ZONE' },
+      destino: { codSuc: COD_SUC_PRINCIPAL, nomSuc: NOM_SUC_PRINCIPAL },
       obs: v.obs || null,
       datos: [
         { etiqueta: 'Tipo', valor: 'Venta al contado' },

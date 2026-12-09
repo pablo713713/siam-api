@@ -14,13 +14,13 @@ import { preciosMinimos, validarPreciosMinimos } from './precio-minimo';
 import { PagosQrService } from '../pagos-qr/pagos-qr.service';
 import { UsuariosService } from '../usuarios/usuarios.service';
 import { RevisarVentaDto } from './dto/revisar-venta.dto';
+import { COD_SUC_PRINCIPAL as COD_SUC_MOTORZONE } from '../almacenes/almacenes.constants';
 
 /** Marca de revisión en la descripción de auditoría de la venta. */
 const MARCA_REVISION = '-revisado por:';
 const ACCIONES_ALTA_VENTA = ['PREVENTA', 'CREAR'];
 
 
-const COD_SUC_MOTORZONE = '00011';
 
 @Injectable()
 export class VentasService {
