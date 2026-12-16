@@ -38,6 +38,7 @@
     14. SISTEMA_ALMACEN_CONFIG (kardex / traspaso interno / traspaso externo por almacén)
         + tipo de traspaso EXTERNO (actualiza CK_STA_TIPO)
     15. Búsqueda de texto (Full-Text) sobre PRODUCTO, MARCA y MODELO
+    16. Rol "Registro de Productos" (pantalla para registrar productos nuevos)
    ============================================================================= */
 
 /* =============================================================================
@@ -743,4 +744,18 @@ BEGIN
     CLOSE ft;
     DEALLOCATE ft;
 END
+GO
+
+/* =============================================================================
+   16. Rol "Registro de Productos"
+   Da acceso a la pantalla Inventario → Registro de productos, para registrar
+   productos nuevos sin ser Administrador ni Encargado de Almacen. Es un rol del
+   sistema: no se puede renombrar ni eliminar desde la pantalla Roles.
+   ============================================================================= */
+
+IF NOT EXISTS (SELECT 1 FROM dbo.SISTEMA_ROLES WHERE nombre = 'Registro de Productos')
+    INSERT INTO dbo.SISTEMA_ROLES (nombre, descripcion, activo, createdAt, updatedAt)
+    VALUES ('Registro de Productos',
+            'Registra productos nuevos (código de fábrica, marca, modelo, tipo y precios)',
+            1, GETDATE(), GETDATE());
 GO

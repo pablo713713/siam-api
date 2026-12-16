@@ -194,10 +194,14 @@ export class PagosQrService {
              LTRIM(RTRIM(ISNULL(uc.NOM_USU, '') + ' ' + ISNULL(uc.AP_USU, ''))) as cuenta,
              q.COD_USU_REGISTRA as codUsuRegistra,
              LTRIM(RTRIM(ISNULL(ur.NOM_USU, '') + ' ' + ISNULL(ur.AP_USU, ''))) as vendedor,
-             COALESCE(
-               NULLIF(LTRIM(RTRIM(ISNULL(c.RAZON_SOCIAL, ''))), ''),
-               LTRIM(RTRIM(ISNULL(c.NOM_CLI, '') + ' ' + ISNULL(c.APE_CLI, '')))
-             ) as cliente
+             -- RAZON_SOCIAL 'NINGUNO' / '0' es el valor vacío del sistema legacy:
+             -- en ese caso, nombre y apellido (igual que Ventas realizadas)
+             CASE WHEN LTRIM(RTRIM(ISNULL(c.RAZON_SOCIAL, ''))) IN ('', '0', '.', 'NINGUNO')
+                  THEN NULLIF(LTRIM(RTRIM(
+                         CASE WHEN LTRIM(RTRIM(ISNULL(c.NOM_CLI, ''))) IN ('NINGUNO', '0') THEN '' ELSE ISNULL(c.NOM_CLI, '') END + ' ' +
+                         CASE WHEN LTRIM(RTRIM(ISNULL(c.APE_CLI, ''))) IN ('NINGUNO', '0') THEN '' ELSE ISNULL(c.APE_CLI, '') END
+                       )), '')
+                  ELSE LTRIM(RTRIM(c.RAZON_SOCIAL)) END as cliente
       FROM SISTEMA_PAGO_QR q
       INNER JOIN USUARIO uc ON uc.COD_USU = q.COD_USU_CUENTA
       INNER JOIN USUARIO ur ON ur.COD_USU = q.COD_USU_REGISTRA
