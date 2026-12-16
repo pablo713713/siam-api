@@ -40,6 +40,11 @@ import { PagosQrModule } from './modules/pagos-qr/pagos-qr.module';
         username: config.get<string>('DB_USER'),
         password: config.get<string>('DB_PASSWORD'),
         options: {
+          // Las columnas datetime guardan hora de Bolivia, no UTC. Con useUTC
+          // (valor por defecto del driver) las ventas de SIAM se guardaban 4 h
+          // adelantadas: después de las 20:00 caían en el día siguiente y el
+          // Dashboard no las mostraba en "Hoy". Ver src/zona-horaria.ts
+          useUTC: false,
           enableArithAbort: true,
           trustServerCertificate: true,
           encrypt: false,

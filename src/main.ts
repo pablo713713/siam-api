@@ -1,3 +1,5 @@
+// Debe ir primero: fija la hora de Bolivia antes de crear cualquier fecha
+import './zona-horaria';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { ValidationPipe } from '@nestjs/common';
