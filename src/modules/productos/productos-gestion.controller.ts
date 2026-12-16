@@ -18,14 +18,17 @@ import {
   EditarProductoDto,
 } from './dto/producto-gestion.dto';
 import { ProductosGestionService } from './productos-gestion.service';
+import { ROL_REGISTRO_PRODUCTOS } from '../roles/roles-sistema';
 
 // Alta y edición de productos, con rastro de auditoría
 @Controller('productos')
 export class ProductosGestionController {
   constructor(private readonly gestion: ProductosGestionService) {}
 
-  // Marcas / proveedores, tipos y modelos para los formularios
-  @Roles('Administrador', 'Encargado de Almacen')
+  // Marcas / proveedores, tipos y modelos para los formularios.
+  // Registro de Productos: pantalla propia; el encargado también registra
+  // desde Importaciones cuando llega un producto que no existe.
+  @Roles('Administrador', 'Encargado de Almacen', ROL_REGISTRO_PRODUCTOS)
   @Get('catalogos')
   getCatalogos(@CodEmp() cod_emp: string) {
     return this.gestion.getCatalogos(cod_emp);
@@ -46,7 +49,7 @@ export class ProductosGestionController {
   }
 
   // Registrar un producto nuevo (al recibir mercadería que todavía no existe)
-  @Roles('Administrador', 'Encargado de Almacen')
+  @Roles('Administrador', 'Encargado de Almacen', ROL_REGISTRO_PRODUCTOS)
   @Post()
   crear(
     @Body() dto: CrearProductoDto,

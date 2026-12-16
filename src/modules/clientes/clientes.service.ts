@@ -6,6 +6,7 @@ import { ClienteExtension } from './entities/cliente-extension.entity';
 import { UpdateClienteExtensionDto } from './dto/update-cliente-extension.dto';
 import { calcularCupo } from '../creditos/credito-cupo';
 import { CreateClienteDto } from './dto/create-cliente.dto';
+import { UpdateClienteDto } from './dto/update-cliente.dto';
 import { AuditoriaService } from '../auditoria/auditoria.service';
 
 @Injectable()
@@ -115,6 +116,89 @@ export class ClientesService {
     }
   }
 
+  /**
+   * Editar los datos del cliente (Administrador). Solo cambia los campos que
+   * llegan; los vacíos guardan los mismos valores por defecto que el alta
+   * ('NINGUNO' / '0'). El CI/NIT no puede repetirse entre clientes activos.
+   */
+  async update(cod_cli: number, dto: UpdateClienteDto, cod_emp: string, cod_usu: string) {
+    await this.asegurarClienteDeEmpresa(cod_cli, cod_emp);
+    const manager = this.clienteRepository.manager;
+
+    if (dto.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(dto.email)) {
+      throw new BadRequestException('El correo no es válido');
+    }
+
+    const actual = await manager.query<Record<string, string | null>[]>(`
+      SELECT NOM_CLI as nom_cli, APE_CLI as ape_cli, RAZON_SOCIAL as razon_social, CI_NIT as tipo_doc,
+             NUM_CI_NIT as num_ci_nit, TEL_DOM as telefono, celular as celular, DOMICILIO as domicilio,
+             email as email, ciudad as ciudad, codigo as codigo
+      FROM CLIENTE WHERE cod_cli = @0
+    `, [cod_cli]);
+    const antes = actual[0];
+
+    const doc = dto.num_ci_nit?.trim();
+    if (doc && doc !== '0') {
+      const dup = await manager.query<{ codCli: number; nom: string; ape: string }[]>(`
+        SELECT TOP 1 c.cod_cli as codCli, c.NOM_CLI as nom, c.APE_CLI as ape
+        FROM CLIENTE c INNER JOIN SUCURSAL s ON s.COD_SUC = c.COD_SUC
+        WHERE LTRIM(RTRIM(c.NUM_CI_NIT)) = @0 AND s.COD_EMP = @1 AND c.baja = '0' AND c.cod_cli <> @2
+      `, [doc, cod_emp, cod_cli]);
+      if (dup.length) {
+        throw new ConflictException(`Ya existe un cliente con CI/NIT ${doc}: ${dup[0].nom} ${dup[0].ape} (código ${dup[0].codCli}).`);
+      }
+    }
+    if (dto.codigo !== undefined) {
+      const calif = await manager.query<{ ok: number }[]>(`SELECT 1 as ok FROM CLIENTE_CONSIGNACION WHERE codigo = @0`, [dto.codigo.trim() || '0']);
+      if (!calif.length) throw new BadRequestException(`La calificación ${dto.codigo} no existe.`);
+    }
+
+    const n = (v: string) => (v.trim() ? v.trim() : 'NINGUNO');
+    const sets: string[] = [];
+    const params: unknown[] = [cod_cli];
+    const poner = (columna: string, valor: unknown) => {
+      params.push(valor);
+      sets.push(`${columna} = @${params.length - 1}`);
+    };
+    if (dto.nom_cli !== undefined) poner('NOM_CLI', dto.nom_cli.toUpperCase());
+    if (dto.ape_cli !== undefined) poner('APE_CLI', dto.ape_cli.toUpperCase());
+    if (dto.razon_social !== undefined) {
+      const nom = (dto.nom_cli ?? antes.nom_cli ?? '').trim();
+      const ape = (dto.ape_cli ?? antes.ape_cli ?? '').trim();
+      poner('RAZON_SOCIAL', (dto.razon_social.trim() || `${nom} ${ape}`).toUpperCase());
+    }
+    if (dto.num_ci_nit !== undefined) poner('NUM_CI_NIT', doc || '0');
+    if (dto.tipo_doc !== undefined) poner('CI_NIT', dto.tipo_doc);
+    else if (dto.num_ci_nit !== undefined && !doc) poner('CI_NIT', 'NIN');
+    if (dto.telefono !== undefined) { poner('TEL_DOM', n(dto.telefono)); poner('FONO', dto.telefono.trim() || '0'); }
+    if (dto.celular !== undefined) { poner('CEL', n(dto.celular)); poner('celular', dto.celular.trim() || null); }
+    if (dto.domicilio !== undefined) poner('DOMICILIO', n(dto.domicilio));
+    if (dto.email !== undefined) poner('email', dto.email.trim() || null);
+    if (dto.ciudad !== undefined) poner('ciudad', dto.ciudad.trim() || null);
+    if (dto.codigo !== undefined) poner('codigo', dto.codigo.trim() || '0');
+
+    if (!sets.length) return { cod_cli, message: 'No hay cambios para guardar' };
+
+    const qr = manager.connection.createQueryRunner();
+    await qr.connect();
+    await qr.startTransaction();
+    try {
+      await qr.query(`UPDATE CLIENTE SET ${sets.join(', ')} WHERE cod_cli = @0`, params);
+      await this.auditoria.registrar({
+        cod_usu, modulo: 'CLIENTE', accion: 'EDITAR', documento: String(cod_cli),
+        descripcion: `Editó los datos del cliente ${(antes.nom_cli ?? '').trim()} ${(antes.ape_cli ?? '').trim()} (código ${cod_cli})`,
+        antes, despues: { ...dto },
+      }, qr);
+      await qr.commitTransaction();
+      return { cod_cli, message: 'Datos del cliente actualizados' };
+    } catch (err) {
+      await qr.rollbackTransaction();
+      throw err;
+    } finally {
+      await qr.release();
+    }
+  }
+
   async getPerfil(cod_cli: number, cod_emp: string) {
     await this.asegurarClienteDeEmpresa(cod_cli, cod_emp);
     const resultado = await this.clienteRepository.manager.query(`
@@ -169,8 +253,10 @@ export class ClientesService {
       puedeCredito: credito?.habilitado ? 1 : 0,
       credito,
       activo: cliente.baja === '0',
+      // Sin perfil extendido el cliente acepta devoluciones (mismo valor por
+      // defecto que CLIENTE_EXTENSION.acepta_devoluciones en la base)
       extension: extension ?? {
-        acepta_devoluciones: false,
+        acepta_devoluciones: true,
         limite_credito: null,
         nivel_fidelidad: 0,
         observaciones: null,

@@ -21,13 +21,14 @@ export class CreateUsuarioDto {
   @IsString() @MinLength(3, { message: 'La contraseña debe tener al menos 3 caracteres' }) @MaxLength(100)
   contrasena: string;
 
-  // CARGO.COD_CAR
-  @IsString() @IsNotEmpty({ message: 'Seleccione el cargo' }) @MaxLength(3)
-  cod_car: string;
+  // CARGO.COD_CAR. Opcional: si no llega, se elige según los roles (cargo-por-roles.ts)
+  @IsOptional() @IsString() @MaxLength(3)
+  cod_car?: string;
 
-  // Sucursal del usuario: define su empresa
-  @IsString() @IsNotEmpty({ message: 'Seleccione la sucursal' }) @MaxLength(5)
-  cod_suc: string;
+  // Sucursal del usuario: define su empresa. Opcional: si no llega, la del
+  // Administrador que lo crea (misma empresa)
+  @IsOptional() @IsString() @MaxLength(5)
+  cod_suc?: string;
 
   @Transform(recortar) @IsOptional() @IsEmail({}, { message: 'El correo no es válido' }) @MaxLength(50)
   email?: string;
@@ -45,4 +46,8 @@ export class CreateUsuarioDto {
   // Almacenes asignados (para encargados)
   @IsOptional() @IsArray() @ArrayUnique() @IsString({ each: true }) @MaxLength(5, { each: true })
   almacenes?: string[];
+
+  // Almacenes cuyo kardex puede ver (rol Acceso al Kardex)
+  @IsOptional() @IsArray() @ArrayUnique() @IsString({ each: true }) @MaxLength(5, { each: true })
+  almacenes_kardex?: string[];
 }

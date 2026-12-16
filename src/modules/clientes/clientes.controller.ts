@@ -5,6 +5,7 @@ import { CodEmp } from 'src/modules/auth/decorators/cod-emp.decorator';
 import { Roles } from 'src/modules/auth/decorators/roles.decorator';
 import { CurrentUser } from 'src/modules/auth/decorators/current-user.decorator';
 import { CreateClienteDto } from './dto/create-cliente.dto';
+import { UpdateClienteDto } from './dto/update-cliente.dto';
 
 @Controller('clientes')
 export class ClientesController {
@@ -31,6 +32,18 @@ export class ClientesController {
   @Get(':cod_cli/perfil')
   getPerfil(@Param('cod_cli', ParseIntPipe) cod_cli: number, @CodEmp() cod_emp: string) {
     return this.clientesService.getPerfil(cod_cli, cod_emp);
+  }
+
+  // Editar los datos del cliente: solo Administrador
+  @Roles('Administrador')
+  @Put(':cod_cli')
+  update(
+    @Param('cod_cli', ParseIntPipe) cod_cli: number,
+    @Body() dto: UpdateClienteDto,
+    @CodEmp() cod_emp: string,
+    @CurrentUser('cod_usu') cod_usu: string,
+  ) {
+    return this.clientesService.update(cod_cli, dto, cod_emp, cod_usu);
   }
 
   // Límite de crédito, fidelidad, devoluciones: solo Administrador
