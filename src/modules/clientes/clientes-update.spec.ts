@@ -44,20 +44,21 @@ function armar(opciones: { duplicado?: boolean } = {}) {
   const manager = { query, connection: { createQueryRunner: () => qr } };
   const repoCliente = { manager } as unknown as Repository<Cliente>;
   const repoExt = {} as Repository<ClienteExtension>;
-  const auditoria = {
-    registrar: jest.fn().mockResolvedValue(undefined),
-  } as unknown as AuditoriaService;
+  const registrar = jest
+    .fn<Promise<void>, [Record<string, unknown>]>()
+    .mockResolvedValue(undefined);
+  const auditoria = { registrar } as unknown as AuditoriaService;
   return {
     svc: new ClientesService(repoCliente, repoExt, auditoria),
     updates,
-    auditoria,
+    registrar,
     qr,
   };
 }
 
 describe('ClientesService.update (editar datos del cliente)', () => {
   it('actualiza solo los campos enviados, con los vacíos legacy', async () => {
-    const { svc, updates, auditoria } = armar();
+    const { svc, updates, registrar } = armar();
     await svc.update(
       4512,
       { telefono: '4412345', domicilio: '', ciudad: 'Cochabamba' },
@@ -75,14 +76,7 @@ describe('ClientesService.update (editar datos del cliente)', () => {
       'NINGUNO',
       'Cochabamba',
     ]);
-    expect(
-      (
-        auditoria.registrar as jest.Mock<
-          Promise<void>,
-          [Record<string, unknown>]
-        >
-      ).mock.calls[0][0],
-    ).toMatchObject({
+    expect(registrar.mock.calls[0][0]).toMatchObject({
       modulo: 'CLIENTE',
       accion: 'EDITAR',
       documento: '4512',

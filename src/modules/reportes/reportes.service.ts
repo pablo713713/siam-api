@@ -4,6 +4,16 @@ import { Repository } from 'typeorm';
 import { Cliente } from '../clientes/entities/cliente.entity';
 import { RangoFechasDto } from './dto/rango-fechas.dto';
 
+/**
+ * Ventas completadas: 'C' las confirma SIAM y 'D' es como el sistema anterior
+ * guardaba sus ventas terminadas (casi todo el historial). 'P' es pendiente,
+ * 'A' anulada y 'E' no se cuenta como venta.
+ *
+ * Las fechas llegan sin hora ('2026-12-15'): el rango termina al inicio del día
+ * siguiente para incluir todo el último día (antes, "Hoy" daba siempre cero).
+ */
+const ESTADOS_VENTA_COMPLETADA = "'C', 'D'";
+
 @Injectable()
 export class ReportesService {
   constructor(
@@ -22,8 +32,8 @@ export class ReportesService {
       .innerJoin('USUARIO', 'u', 'u.COD_USU = v.COD_USU')
       .innerJoin('SUCURSAL', 's', 's.COD_SUC = u.COD_SUC')
       .where('v.FECHA >= :inicio', { inicio: dto.fecha_inicio })
-      .andWhere('v.FECHA <= :fin', { fin: dto.fecha_fin })
-      .andWhere("v.ESTADO = 'C'")
+      .andWhere('v.FECHA < DATEADD(DAY, 1, :fin)', { fin: dto.fecha_fin })
+      .andWhere(`v.ESTADO IN (${ESTADOS_VENTA_COMPLETADA})`)
       .andWhere('s.COD_EMP = :cod_emp', { cod_emp })
       .getRawOne();
 
@@ -37,8 +47,8 @@ export class ReportesService {
       .innerJoin('USUARIO', 'u', 'u.COD_USU = v.COD_USU')
       .innerJoin('SUCURSAL', 's', 's.COD_SUC = u.COD_SUC')
       .where('v.FECHA >= :inicio', { inicio: dto.fecha_inicio })
-      .andWhere('v.FECHA <= :fin', { fin: dto.fecha_fin })
-      .andWhere("v.ESTADO = 'C'")
+      .andWhere('v.FECHA < DATEADD(DAY, 1, :fin)', { fin: dto.fecha_fin })
+      .andWhere(`v.ESTADO IN (${ESTADOS_VENTA_COMPLETADA})`)
       .andWhere('s.COD_EMP = :cod_emp', { cod_emp })
       .getRawOne();
 
@@ -51,7 +61,7 @@ export class ReportesService {
       .innerJoin('CLIENTE', 'cl', 'cl.cod_cli = c.COD_CLI')
       .innerJoin('SUCURSAL', 's', 's.COD_SUC = cl.COD_SUC')
       .where('c.FEC_INICIO >= :inicio', { inicio: dto.fecha_inicio })
-      .andWhere('c.FEC_INICIO <= :fin', { fin: dto.fecha_fin })
+      .andWhere('c.FEC_INICIO < DATEADD(DAY, 1, :fin)', { fin: dto.fecha_fin })
       .andWhere("c.ESTADO IN ('C', 'CD')")
       .andWhere('s.COD_EMP = :cod_emp', { cod_emp })
       .getRawOne();
@@ -66,7 +76,7 @@ export class ReportesService {
       .innerJoin('CLIENTE', 'cl', 'cl.cod_cli = c.COD_CLI')
       .innerJoin('SUCURSAL', 's', 's.COD_SUC = cl.COD_SUC')
       .where('c.FEC_INICIO >= :inicio', { inicio: dto.fecha_inicio })
-      .andWhere('c.FEC_INICIO <= :fin', { fin: dto.fecha_fin })
+      .andWhere('c.FEC_INICIO < DATEADD(DAY, 1, :fin)', { fin: dto.fecha_fin })
       .andWhere("c.ESTADO IN ('C', 'CD')")
       .andWhere('s.COD_EMP = :cod_emp', { cod_emp })
       .getRawOne();
@@ -98,8 +108,8 @@ async getCostosMercancia(dto: RangoFechasDto, cod_emp: string) {
     .innerJoin('USUARIO', 'u', 'u.COD_USU = v.COD_USU')
     .innerJoin('SUCURSAL', 's', 's.COD_SUC = u.COD_SUC')
     .where('v.FECHA >= :inicio', { inicio: dto.fecha_inicio })
-    .andWhere('v.FECHA <= :fin', { fin: dto.fecha_fin })
-    .andWhere("v.ESTADO = 'C'")
+    .andWhere('v.FECHA < DATEADD(DAY, 1, :fin)', { fin: dto.fecha_fin })
+    .andWhere(`v.ESTADO IN (${ESTADOS_VENTA_COMPLETADA})`)
     .andWhere('s.COD_EMP = :cod_emp', { cod_emp })
     .getRawOne();
 
@@ -112,8 +122,8 @@ async getCostosMercancia(dto: RangoFechasDto, cod_emp: string) {
     .innerJoin('USUARIO', 'u', 'u.COD_USU = v.COD_USU')
     .innerJoin('SUCURSAL', 's', 's.COD_SUC = u.COD_SUC')
     .where('v.FECHA >= :inicio', { inicio: dto.fecha_inicio })
-    .andWhere('v.FECHA <= :fin', { fin: dto.fecha_fin })
-    .andWhere("v.ESTADO = 'C'")
+    .andWhere('v.FECHA < DATEADD(DAY, 1, :fin)', { fin: dto.fecha_fin })
+    .andWhere(`v.ESTADO IN (${ESTADOS_VENTA_COMPLETADA})`)
     .andWhere('s.COD_EMP = :cod_emp', { cod_emp })
     .getRawOne();
 
@@ -126,7 +136,7 @@ async getCostosMercancia(dto: RangoFechasDto, cod_emp: string) {
     .innerJoin('CLIENTE', 'cl', 'cl.cod_cli = c.COD_CLI')
     .innerJoin('SUCURSAL', 's', 's.COD_SUC = cl.COD_SUC')
     .where('c.FEC_INICIO >= :inicio', { inicio: dto.fecha_inicio })
-    .andWhere('c.FEC_INICIO <= :fin', { fin: dto.fecha_fin })
+    .andWhere('c.FEC_INICIO < DATEADD(DAY, 1, :fin)', { fin: dto.fecha_fin })
     .andWhere("c.ESTADO IN ('C', 'CD')")
     .andWhere('s.COD_EMP = :cod_emp', { cod_emp })
     .getRawOne();
@@ -141,7 +151,7 @@ async getCostosMercancia(dto: RangoFechasDto, cod_emp: string) {
     .innerJoin('CLIENTE', 'cl', 'cl.cod_cli = c.COD_CLI')
     .innerJoin('SUCURSAL', 's', 's.COD_SUC = cl.COD_SUC')
     .where('c.FEC_INICIO >= :inicio', { inicio: dto.fecha_inicio })
-    .andWhere('c.FEC_INICIO <= :fin', { fin: dto.fecha_fin })
+    .andWhere('c.FEC_INICIO < DATEADD(DAY, 1, :fin)', { fin: dto.fecha_fin })
     .andWhere("c.ESTADO IN ('C', 'CD')")
     .andWhere('s.COD_EMP = :cod_emp', { cod_emp })
     .getRawOne();
