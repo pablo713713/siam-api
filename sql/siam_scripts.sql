@@ -37,7 +37,7 @@
     13. Rol Acceso al Kardex + SISTEMA_USUARIO_KARDEX (almacenes cuyo kardex ve cada usuario)
     14. SISTEMA_ALMACEN_CONFIG (kardex / traspaso interno / traspaso externo por almacén)
         + tipo de traspaso EXTERNO (actualiza CK_STA_TIPO)
-    15. Búsqueda de texto (Full-Text) sobre PRODUCTO, MARCA y MODELO
+    15. (Sin uso) Antes creaba los índices Full-Text; la búsqueda ya usa LIKE
     16. Rol "Registro de Productos" (pantalla para registrar productos nuevos)
    ============================================================================= */
 
@@ -687,64 +687,18 @@ END
 GO
 
 /* =============================================================================
-   15. Búsqueda de texto (Full-Text) sobre PRODUCTO, MARCA y MODELO
-   La búsqueda de productos usa CONTAINS(...), que exige estos índices: sin
-   ellos la búsqueda falla con error. Antes se creaban a mano siguiendo el
-   README; ahora quedan en este bloque.
+   15. (Sin uso) Búsqueda de texto
+   Este bloque creaba el catálogo y los índices Full-Text de PRODUCTO, MARCA y
+   MODELO. La búsqueda de productos ahora usa LIKE, así que ya no hacen falta
+   ni se necesita instalar el componente Full-Text en SQL Server.
 
-   Requisito: el componente "Full-Text and Semantic Extractions for Search"
-   instalado en la instancia (ver README). Si no está, el bloque avisa con un
-   mensaje y no hace nada; el resto del archivo igual se aplica.
-
-   El nombre de la llave primaria de cada tabla lo genera SQL Server y cambia
-   de una base a otra, por eso se busca en el momento. Mismas opciones que la
-   base de desarrollo: idioma español, sin lista de palabras ignoradas y con
-   actualización automática.
+   En las bases donde ya se crearon, los índices pueden quedarse: no afectan al
+   sistema. Para quitarlos (opcional):
+     DROP FULLTEXT INDEX ON dbo.PRODUCTO;
+     DROP FULLTEXT INDEX ON dbo.MARCA;
+     DROP FULLTEXT INDEX ON dbo.MODELO;
+     DROP FULLTEXT CATALOG ftCatalogSiam;
    ============================================================================= */
-
-IF FULLTEXTSERVICEPROPERTY('IsFullTextInstalled') = 1
-   AND NOT EXISTS (SELECT 1 FROM sys.fulltext_catalogs WHERE name = 'ftCatalogSiam')
-    EXEC ('CREATE FULLTEXT CATALOG ftCatalogSiam WITH ACCENT_SENSITIVITY = ON AS DEFAULT');
-GO
-
-IF FULLTEXTSERVICEPROPERTY('IsFullTextInstalled') = 0
-    PRINT 'AVISO bloque 15: Full-Text Search no está instalado en esta instancia. La búsqueda de productos no funcionará hasta instalarlo y volver a ejecutar este bloque.';
-ELSE
-BEGIN
-    DECLARE @tabla SYSNAME, @columnas NVARCHAR(200), @pk SYSNAME, @sql NVARCHAR(MAX);
-    DECLARE ft CURSOR LOCAL FAST_FORWARD FOR
-        SELECT tabla, columnas FROM (VALUES
-            (N'PRODUCTO', N'COD_PRO LANGUAGE ''Spanish'', DESC_PRO LANGUAGE ''Spanish'''),
-            (N'MARCA',    N'NOM_MARCA LANGUAGE ''Spanish'''),
-            (N'MODELO',   N'NOM_MODELO LANGUAGE ''Spanish''')
-        ) AS t (tabla, columnas);
-    OPEN ft;
-    FETCH NEXT FROM ft INTO @tabla, @columnas;
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        IF NOT EXISTS (SELECT 1 FROM sys.fulltext_indexes WHERE object_id = OBJECT_ID(N'dbo.' + @tabla))
-        BEGIN
-            SET @pk = NULL;
-            SELECT @pk = name FROM sys.indexes
-            WHERE object_id = OBJECT_ID(N'dbo.' + @tabla) AND is_primary_key = 1;
-
-            IF @pk IS NULL
-                PRINT 'AVISO bloque 15: ' + @tabla + ' no tiene llave primaria; no se puede crear su índice Full-Text.';
-            ELSE
-            BEGIN
-                SET @sql = N'CREATE FULLTEXT INDEX ON dbo.' + QUOTENAME(@tabla) + N' (' + @columnas + N')'
-                         + N' KEY INDEX ' + QUOTENAME(@pk) + N' ON ftCatalogSiam'
-                         + N' WITH (CHANGE_TRACKING = AUTO, STOPLIST = OFF)';
-                EXEC sp_executesql @sql;
-                PRINT 'Bloque 15: índice Full-Text creado en ' + @tabla + ' (se llena en segundo plano).';
-            END
-        END
-        FETCH NEXT FROM ft INTO @tabla, @columnas;
-    END
-    CLOSE ft;
-    DEALLOCATE ft;
-END
-GO
 
 /* =============================================================================
    16. Rol "Registro de Productos"

@@ -95,54 +95,26 @@ Verificá que el usuario funciona conectándote en SSMS con:
 - **Login:** siam_user
 - **Password:** Siam2024!
 
-## Full-Text Search — Búsqueda de productos
+## Búsqueda de productos
 
-La búsqueda de productos (`/api/productos/search` y `/api/productos/search/advanced`) usa **SQL Server Full-Text Search** en lugar de `LIKE '%texto%'` por rendimiento. Con ~35,000 productos y ~53,000 registros en `PROV_PRO`, `LIKE` con comodín al inicio obligaba a un table scan completo en cada búsqueda, lo cual era notablemente lento en equipos menos potentes.
+La búsqueda de productos (`/api/productos/search` y `/api/productos/search/advanced`) usa `LIKE`, no Full-Text. Lo escrito se separa en palabras y cada una tiene que aparecer en la descripción (`DESC_PRO`) o en el código de fábrica (`COD_FAB`), en cualquier parte y sin distinguir mayúsculas ni tildes:
 
-**Esto es un requisito de instalación**: si alguien levanta el proyecto desde cero en otra máquina, debe instalar Full-Text Search y crear estos índices antes de que la búsqueda de productos funcione.
+- "oso peluche" encuentra "OSO DE PELUCHE"
+- "uche" encuentra "PELUCHE"
+- "susp 4012" encuentra un producto con "SUSPENSIÓN" en la descripción y "4012" en el código
 
-### 1. Verificar si Full-Text Search ya está instalado
+Se usan como máximo 8 palabras. `%`, `_` y `[` se buscan como texto normal. La lógica está en `filtroBusquedaProductos()` (`src/modules/productos/productos.service.ts`).
 
-```sql
-SELECT SERVERPROPERTY('IsFullTextInstalled') as FullTextInstalado
-```
+**No hace falta instalar Full-Text Search en SQL Server.** El bloque 15 de `sql/siam_scripts.sql` ya no crea nada; en las bases donde los índices Full-Text ya existen pueden quedarse o borrarse (el bloque explica cómo).
 
-Si devuelve `1`, ya está instalado y se puede saltar al paso 3. Si devuelve `0` o `NULL`, seguir con el paso 2.
-
-### 2. Instalar Full-Text Search (solo si no está instalado)
-
-1. Descargar el instalador de SQL Server Express de la misma versión que la instancia existente desde `https://www.microsoft.com/es-es/sql-server/sql-server-downloads`.
-2. Ejecutar el instalador y elegir **"Custom"** (no "Basic").
-3. En el SQL Server Installation Center, elegir **"Nueva instalación independiente de SQL Server o agregar características a una instalación existente"**.
-4. Seleccionar **"Agregar características a una instancia existente"** y elegir la instancia `SQLEXPRESS`.
-5. En la pantalla de Features, marcar únicamente **"Full-Text and Semantic Extractions for Search"**.
-6. Completar el wizard (el servicio de SQL Server se reinicia brevemente, no afecta los datos).
-7. Verificar de nuevo con la query del paso 1 — debe devolver `1`.
-
-No afecta ni modifica la base de datos legacy de ninguna forma; es un componente adicional del motor.
-
-### 3. Crear el catálogo y los índices Full-Text
-
-Ya no se crean a mano: están en el **bloque 15 de `sql/siam_scripts.sql`**, que busca solo el nombre de la llave primaria de cada tabla (cambia de una base a otra) y no hace nada si los índices ya existen. Se crean en `PRODUCTO` (`COD_PRO`, `DESC_PRO`), `MARCA` (`NOM_MARCA`) y `MODELO` (`NOM_MODELO`), en español, con `STOPLIST = OFF` y actualización automática.
-
-`STOPLIST = OFF` es importante: evita que SQL Server ignore palabras consideradas "comunes" (artículos, preposiciones), lo que podría omitir resultados válidos en descripciones de productos.
-
-Si Full-Text no está instalado, el bloque 15 lo avisa con un mensaje y el resto del archivo se aplica igual; después de instalarlo, basta con volver a ejecutar ese bloque.
-
-### 4. Verificar que los índices quedaron activos
+**Rendimiento:** `LIKE` con comodín al inicio revisa todas las filas de la tabla en cada búsqueda. Con unos 35.000 productos y 53.000 filas en `PROV_PRO` puede tardar más que Full-Text en equipos lentos. Las pantallas esperan 350 ms después de la última tecla antes de buscar, para no lanzar una consulta por letra. Para medirlo en una base:
 
 ```sql
-SELECT 
-  OBJECT_NAME(object_id) as tabla,
-  is_enabled
-FROM sys.fulltext_indexes
+SET STATISTICS TIME ON;
+SELECT COUNT(*) FROM PRODUCTO p INNER JOIN PROV_PRO pp ON pp.ID_PRO = p.ID_PRO
+WHERE p.DESC_PRO LIKE '%filtro%' COLLATE SQL_Latin1_General_CP1_CI_AI
+   OR pp.COD_FAB LIKE '%filtro%' COLLATE SQL_Latin1_General_CP1_CI_AI;
 ```
-
-Debe devolver `PRODUCTO`, `MARCA` y `MODELO` con `is_enabled = 1`.
-
-### Notas sobre el uso en el backend
-
-Las queries usan `CONTAINS(columna, '"texto*"')` en lugar de `LIKE '%texto%'`. La sintaxis con comillas y asterisco (`"texto*"`) es búsqueda por prefijo de palabra — encuentra cualquier palabra que *empiece* con ese texto, no cualquier substring en cualquier posición como hacía `LIKE`. En la práctica cubre el mismo caso de uso (buscar "SUSP" encuentra "SUSPENSIÓN"), y además es case-insensitive y accent-insensitive sin necesidad de `COLLATE` explícito.
 
 ---
 
@@ -150,7 +122,7 @@ Las queries usan `CONTAINS(columna, '"texto*"')` en lugar de `LIKE '%texto%'`. L
 
 Para dejar funcionando SIAM sobre una base del sistema antiguo que todavía no tiene nada del sistema nuevo (por ejemplo, una restauración del `.bak` de la empresa). En SSMS, conectado con un usuario administrador de la instancia (Autenticación de Windows) y con la base elegida en el combo de bases:
 
-1. **`sql/siam_scripts.sql`** — ejecutar el archivo completo de una vez. Crea las tablas `SISTEMA_*` y `CLIENTE_EXTENSION`, los roles, la configuración de almacenes y los índices Full-Text. Se puede ejecutar más de una vez: solo crea lo que falta. No modifica tablas legacy.
+1. **`sql/siam_scripts.sql`** — ejecutar el archivo completo de una vez. Crea las tablas `SISTEMA_*` y `CLIENTE_EXTENSION`, los roles y la configuración de almacenes. Se puede ejecutar más de una vez: solo crea lo que falta. No modifica tablas legacy.
 2. **`sql/admin_inicial.sql`** — escribir el alias de quien será el primer administrador (un usuario activo de la empresa 001) y ejecutar. Ese administrador asigna después el resto de los roles desde SIAM.
 3. **Usuario de la aplicación** — la base restaurada trae los usuarios de producción, no `siam_user`. Darle acceso:
    ```sql

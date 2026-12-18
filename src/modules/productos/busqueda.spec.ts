@@ -1,21 +1,40 @@
-import { patronLike, terminoFullText } from './productos.service';
+import {
+  filtroBusquedaProductos,
+  MAX_PALABRAS_BUSQUEDA,
+  patronLike,
+} from './productos.service';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegistrarTipoCambioDto } from '../ventas/dto/registrar-tipo-cambio.dto';
 
-describe('terminoFullText (BUG-F2.3)', () => {
-  it('quita las comillas dobles', () => {
-    expect(terminoFullText('amort"iguador')).toBe('"amort iguador*"');
-    expect(terminoFullText('"; DROP TABLE x; --')).toBe(
-      '"; DROP TABLE x; --*"',
-    );
+describe('filtroBusquedaProductos', () => {
+  it('exige cada palabra en la descripción o el código de fábrica', () => {
+    const f = filtroBusquedaProductos('  oso   peluche ', 4);
+    expect(f.params).toEqual(['%oso%', '%peluche%']);
+    expect(f.sql).toContain('p.DESC_PRO LIKE @4');
+    expect(f.sql).toContain('pp.COD_FAB LIKE @4');
+    expect(f.sql).toContain('p.DESC_PRO LIKE @5');
+    expect(f.sql).toContain(') AND (');
+    expect(f.sql).toContain('CI_AI');
   });
-  it('sin letras ni números no usa full-text', () => {
-    expect(terminoFullText('"')).toBeNull();
-    expect(terminoFullText('%%')).toBeNull();
+
+  it('trata comillas y comodines como texto (BUG-F2.3)', () => {
+    const f = filtroBusquedaProductos('"; DROP 100%', 0);
+    expect(f.params).toEqual(['%";%', '%DROP%', '%100[%]%']);
+    expect(f.sql).not.toContain('DROP');
   });
-  it('mantiene tildes y mayúsculas', () => {
-    expect(terminoFullText('AMORTÍGUADOR')).toBe('"AMORTÍGUADOR*"');
+
+  it('sin palabras no filtra', () => {
+    expect(filtroBusquedaProductos('   ', 0)).toEqual({
+      sql: '1 = 1',
+      params: [],
+    });
+    expect(filtroBusquedaProductos(undefined, 0).params).toEqual([]);
+  });
+
+  it(`usa como máximo ${MAX_PALABRAS_BUSQUEDA} palabras`, () => {
+    const f = filtroBusquedaProductos('a b c d e f g h i j', 0);
+    expect(f.params).toHaveLength(MAX_PALABRAS_BUSQUEDA);
   });
 });
 
