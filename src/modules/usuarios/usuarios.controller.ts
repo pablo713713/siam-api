@@ -5,6 +5,7 @@ import { VerificarPasswordDto } from './dto/verificar-password.dto';
 import { CodEmp } from 'src/modules/auth/decorators/cod-emp.decorator';
 import { Roles } from 'src/modules/auth/decorators/roles.decorator';
 import { CurrentUser } from 'src/modules/auth/decorators/current-user.decorator';
+import { ROL_CREDITOS } from '../roles/roles-sistema';
 import { CreateUsuarioDto } from './dto/create-usuario.dto';
 import { UsuariosGestionService } from './usuarios-gestion.service';
 
@@ -44,7 +45,8 @@ export class UsuariosController {
   // Combos de firma en Nueva venta y pagos de crédito:
   //  - revisor:   usuarios con rol Revisor, sin el usuario que consulta (no revisa su propia venta)
   //  - cuenta-qr: usuarios con rol Cuenta QR
-  @Roles('Vendedor', 'Administrador')
+  //  - creditos:  usuarios con rol Créditos (firman las devoluciones de créditos)
+  @Roles('Vendedor', 'Administrador', ROL_CREDITOS)
   @Get('con-rol/:tipo')
   getConRol(
     @Param('tipo') tipo: string,
@@ -61,7 +63,10 @@ export class UsuariosController {
     if (tipo === 'admin') {
       return this.usuariosService.getUsuariosConRol(cod_emp, 'Administrador');
     }
-    throw new BadRequestException('Tipo de rol no válido (revisor | cuenta-qr | admin)');
+    if (tipo === 'creditos') {
+      return this.usuariosService.getUsuariosConRol(cod_emp, this.usuariosService.rolCreditos);
+    }
+    throw new BadRequestException('Tipo de rol no válido (revisor | cuenta-qr | admin | creditos)');
   }
 
   // Confirma la identidad del usuario en sesión pidiéndole de nuevo su contraseña

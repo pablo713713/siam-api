@@ -285,6 +285,83 @@ export class CreditosService {
       alerta: this.calcularAlerta(c.diasRestantes),
     }));
   }
+  /**
+   * Créditos realizados ya pagados: C (pagado) y CD (pagado con descuento).
+   * Los más recientes primero, 200 por página por defecto. El rango de fechas
+   * filtra por la fecha del crédito (FEC_INICIO), igual que Ventas realizadas.
+   */
+  async findRealizados(
+    cod_emp: string,
+    f: { fecha?: string; fechaFin?: string; page?: number; limit?: number } = {},
+  ) {
+    const page = Math.max(1, Math.floor(f.page ?? 1));
+    const limit = Math.min(500, Math.max(1, Math.floor(f.limit ?? 200)));
+    const esFecha = (d?: string) => !!d && /^\d{4}-\d{2}-\d{2}$/.test(d);
+    const params: unknown[] = [cod_emp];
+    const cond = [`s.COD_EMP = @0`, `c.ESTADO IN ('C', 'CD')`];
+    if (esFecha(f.fecha)) {
+      params.push(f.fecha);
+      const hasta = esFecha(f.fechaFin) ? f.fechaFin : f.fecha;
+      params.push(hasta);
+      cond.push(`c.FEC_INICIO >= @${params.length - 2} AND c.FEC_INICIO < DATEADD(DAY, 1, @${params.length - 1})`);
+    }
+    const where = cond.join(' AND ');
+    const desde = params.length; // índice de OFFSET; el siguiente es FETCH
+
+    const filas: Record<string, unknown>[] = await this.dataSource.query(`
+      SELECT
+        c.COD_CRE       as codCre,
+        c.FEC_INICIO    as fecInicio,
+        c.FEC_FIN       as fecFin,
+        c.TOTAL         as total,
+        ISNULL(dev.TOTAL_DEV, 0) as totalDevuelto,
+        ISNULL(pag.TOTAL_PAG, 0) as totalPagado,
+        ISNULL(pag.N_PAGOS, 0)   as nroPagos,
+        pag.ULTIMO_PAGO          as fechaPago,
+        c.ESTADO        as estado,
+        c.COD_USU       as codUsu,
+        LTRIM(RTRIM(ISNULL(u.NOM_USU, '') + ' ' + ISNULL(u.AP_USU, ''))) as nomVendedor,
+        cl.cod_cli      as codCli,
+        cl.NOM_CLI      as nomCliente,
+        cl.APE_CLI      as apeCliente,
+        cl.RAZON_SOCIAL as razonSocial
+      FROM CREDITO c
+      INNER JOIN CLIENTE cl ON cl.cod_cli = c.COD_CLI
+      INNER JOIN SUCURSAL s ON s.COD_SUC = cl.COD_SUC
+      LEFT JOIN USUARIO u ON u.COD_USU = c.COD_USU
+      OUTER APPLY (
+        SELECT SUM(ddc.TOTAL) as TOTAL_DEV FROM DET_DEVOLUCION_CREDITO ddc WHERE ddc.COD_CRE = c.COD_CRE
+      ) dev
+      OUTER APPLY (
+        SELECT SUM(p.TOTAL) as TOTAL_PAG, COUNT(*) as N_PAGOS, MAX(p.FECHA) as ULTIMO_PAGO
+        FROM PAGO_CREDITO p WHERE p.COD_CRE = c.COD_CRE
+      ) pag
+      WHERE ${where}
+      ORDER BY c.FEC_INICIO DESC, c.COD_CRE DESC
+      OFFSET @${desde} ROWS FETCH NEXT @${desde + 1} ROWS ONLY
+    `, [...params, (page - 1) * limit, limit]);
+
+    const cuenta = await this.dataSource.query(`
+      SELECT COUNT_BIG(*) as total
+      FROM CREDITO c
+      INNER JOIN CLIENTE cl ON cl.cod_cli = c.COD_CLI
+      INNER JOIN SUCURSAL s ON s.COD_SUC = cl.COD_SUC
+      WHERE ${where}
+    `, params);
+    const total = Number(cuenta[0]?.total ?? 0);
+
+    return {
+      data: filas.map((c) => ({
+        ...c,
+        total: Number(c.total) || 0,
+        totalDevuelto: Number(c.totalDevuelto) || 0,
+        totalPagado: Number(c.totalPagado) || 0,
+        nroPagos: Number(c.nroPagos) || 0,
+      })),
+      meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
+    };
+  }
+
   async findAbiertos(cod_emp: string) {
     const creditos = await this.dataSource.query(`
       SELECT
@@ -411,8 +488,12 @@ export class CreditosService {
     if (credito[0].COD_EMP !== cod_emp) {
       throw new BadRequestException('Este crédito no pertenece a su empresa');
     }
-    if (credito[0].ESTADO !== 'A') {
-      throw new BadRequestException('Solo se pueden devolver ítems de créditos activos');
+    // Activo (A): lo devuelto se descuenta del saldo. Pagado (C / CD): el
+    // cliente ya pagó todo, así que lo devuelto se le entrega en efectivo.
+    const estadoActual = String(credito[0].ESTADO ?? '').trim();
+    const pagado = estadoActual === 'C' || estadoActual === 'CD';
+    if (estadoActual !== 'A' && !pagado) {
+      throw new BadRequestException('Solo se pueden devolver ítems de créditos activos o pagados');
     }
 
     // Lo que se lleva en un cambio sigue la regla de precios de una venta
@@ -425,14 +506,15 @@ export class CreditosService {
     );
     if (!suc.length) throw new BadRequestException(`El almacén ${dto.cod_suc} no es válido.`);
 
-    // Firma digital: el vendedor elige su usuario y pone su contraseña
+    // Firma digital: un usuario con rol Créditos elige su usuario y pone su contraseña
     const firmante = await this.usuariosService.verificarFirma(
-      dto.cod_usu_vendedor, dto.password_vendedor, cod_emp, this.usuariosService.rolVendedor,
+      dto.cod_usu_vendedor, dto.password_vendedor, cod_emp, this.usuariosService.rolCreditos,
     );
 
     // Validar cantidad disponible a devolver por cada ítem. El total sale del
     // precio del crédito (con su descuento), no del que manda el cliente.
-    const descuentoPct = Number(credito[0].DESCUENTO) || 0;
+    // En CD, "descuento" es el monto en Bs rebajado al pagar (no un %): no se aplica
+    const descuentoPct = estadoActual === 'CD' ? 0 : Number(credito[0].DESCUENTO) || 0;
     const precios = new Map<number, number>();
     for (const item of dto.items) {
       const original = await this.dataSource.query(`
@@ -529,12 +611,15 @@ export class CreditosService {
       }
 
       // Nuevo saldo: saldo − devuelto + lo que se lleva. Nunca negativo; si lo
-      // devuelto supera la deuda, la diferencia se le devuelve al cliente.
-      const saldoActual = Number(credito[0].SALDO);
+      // devuelto supera la deuda, la diferencia se le devuelve al cliente en
+      // efectivo. En un crédito pagado la deuda es 0 (aunque el sistema antiguo
+      // haya dejado un saldo): todo lo devuelto va en efectivo, y si lo que se
+      // lleva vale más, la diferencia vuelve a quedar como saldo del crédito.
+      const saldoActual = pagado ? 0 : Number(credito[0].SALDO);
       const neto = redondear(saldoActual - totalDevolucion + totalLleva);
       const nuevoSaldo = Math.max(0, neto);
       const aFavorCliente = Math.max(0, -neto);
-      const nuevoEstado = nuevoSaldo <= 0 ? 'C' : 'A';
+      const nuevoEstado = nuevoSaldo > 0 ? 'A' : pagado ? estadoActual : 'C';
 
       // Si el cambio aumenta la deuda, debe entrar en el límite de crédito
       if (nuevoSaldo > saldoActual) {
@@ -571,8 +656,10 @@ export class CreditosService {
         cod_usu, modulo: 'DEVOLUCION', accion: lleva.length ? 'CAMBIO_CREDITO' : 'CREDITO', documento: cod_cre,
         descripcion: (lleva.length ? `Cambio de producto en el crédito ${cod_cre}` : `Devolución en el crédito ${cod_cre}`) +
           `: devuelve Bs ${totalDevolucion.toFixed(2)}` + (lleva.length ? `, lleva Bs ${totalLleva.toFixed(2)}` : '') +
+          (aFavorCliente > 0 ? `. Se devuelve en efectivo Bs ${aFavorCliente.toFixed(2)}` : '') +
+          (pagado ? ' (crédito ya pagado)' : '') +
           `. Firmó ${firmante.nombreCompleto || firmante.cod_usu}`,
-        antes: { saldo: saldoActual },
+        antes: { saldo: saldoActual, estado: estadoActual },
         despues: {
           saldo: nuevoSaldo, estado: nuevoEstado, aFavorCliente, almacen: dto.cod_suc, firmante: firmante.cod_usu,
           devuelve: dto.items.map((i) => ({ id_fab: i.id_fab, cantidad: i.cantidad, total: i.total })),
@@ -590,6 +677,8 @@ export class CreditosService {
         estado: nuevoEstado,
         totalLleva,
         aFavorCliente,
+        efectivoDevuelto: aFavorCliente,
+        creditoPagado: pagado,
         firma: {
           idGrupo: firma.idGrupo,
           firmante: { codUsu: firmante.cod_usu, alias: firmante.alias, nombre: firmante.nombreCompleto },
@@ -750,10 +839,26 @@ export class CreditosService {
       WHERE dc.COD_CRE = @0
     `, [cod_cre]);
 
+    const pagos = await this.dataSource.query(`
+      SELECT
+        p.N_PAGO    as nPago,
+        p.FECHA     as fecha,
+        p.TOTAL     as monto,
+        p.SALDO     as saldo,
+        p.tipo_pago as tipoPago,
+        p.COD_USU   as codUsu,
+        LTRIM(RTRIM(ISNULL(u.NOM_USU, '') + ' ' + ISNULL(u.AP_USU, ''))) as nomUsuario
+      FROM PAGO_CREDITO p
+      LEFT JOIN USUARIO u ON u.COD_USU = p.COD_USU
+      WHERE p.COD_CRE = @0
+      ORDER BY p.FECHA ASC, p.N_PAGO ASC
+    `, [cod_cre]);
+
     return {
       ...credito[0],
       alerta: this.calcularAlerta(credito[0].diasRestantes),
       items,
+      pagos,
       cupo: await calcularCupo(this.dataSource, Number(credito[0].codCli)),
       devoluciones: await listarRegistroDevoluciones(this.dataSource, 'CREDITO', cod_cre),
     };

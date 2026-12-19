@@ -1,7 +1,8 @@
 import {
   Controller, Get, Post,
-  Body, Param,
+  Body, Param, Query,
 } from '@nestjs/common';
+import { ROL_CREDITOS } from '../roles/roles-sistema';
 import { CreditosService } from './creditos.service';
 import { CreateCreditoDto } from './dto/create-credito.dto';
 import { PagoMultipleDto, RegistrarPagoDto } from './dto/registrar-pago.dto';
@@ -11,9 +12,9 @@ import { Roles } from 'src/modules/auth/decorators/roles.decorator';
 import { CurrentUser } from 'src/modules/auth/decorators/current-user.decorator';
 import { usuarioDelToken } from 'src/modules/auth/utils/usuario-del-token';
 
-// Área de créditos: Vendedor y Administrador. La devolución de crédito se
-// registra desde Devoluciones, que es solo del Administrador.
-@Roles('Vendedor', 'Administrador')
+// Área de créditos: rol Créditos y Administrador (antes era del rol Vendedor).
+// La devolución de crédito se registra desde Devoluciones.
+@Roles(ROL_CREDITOS, 'Administrador')
 @Controller('creditos')
 export class CreditosController {
   constructor(private readonly creditosService: CreditosService) {}
@@ -53,6 +54,21 @@ export class CreditosController {
     return this.creditosService.findCreditosPorCliente(Number(cod_cli), cod_emp);
   }
 
+  // Créditos pagados (C y CD), los más recientes primero. Por defecto los
+  // últimos 200; con fecha / fecha_fin se filtra por la fecha del crédito.
+  @Get('realizados')
+  findRealizados(
+    @Query('fecha') fecha: string,
+    @Query('fecha_fin') fechaFin: string,
+    @Query('page') page: string,
+    @Query('limit') limit: string,
+    @CodEmp() cod_emp: string,
+  ) {
+    return this.creditosService.findRealizados(cod_emp, {
+      fecha, fechaFin, page: Number(page) || 1, limit: Number(limit) || 200,
+    });
+  }
+
   @Get(':cod_cre')
   findOne(@Param('cod_cre') cod_cre: string, @CodEmp() cod_emp: string) {
     return this.creditosService.findOne(cod_cre, cod_emp);
@@ -68,7 +84,6 @@ export class CreditosController {
     return this.creditosService.registrarPago(cod_cre, dto, cod_usu, cod_emp);
   }
 
-  @Roles('Administrador')
   @Post(':cod_cre/devolucion')
   registrarDevolucion(
     @Param('cod_cre') cod_cre: string,
