@@ -39,6 +39,7 @@
         + tipo de traspaso EXTERNO (actualiza CK_STA_TIPO)
     15. (Sin uso) Antes creaba los índices Full-Text; la búsqueda ya usa LIKE
     16. Rol "Registro de Productos" (pantalla para registrar productos nuevos)
+    17. Rol "Créditos" (área de créditos, separada de Vendedor)
    ============================================================================= */
 
 /* =============================================================================
@@ -711,5 +712,21 @@ IF NOT EXISTS (SELECT 1 FROM dbo.SISTEMA_ROLES WHERE nombre = 'Registro de Produ
     INSERT INTO dbo.SISTEMA_ROLES (nombre, descripcion, activo, createdAt, updatedAt)
     VALUES ('Registro de Productos',
             'Registra productos nuevos (código de fábrica, marca, modelo, tipo y precios)',
+            1, GETDATE(), GETDATE());
+GO
+
+/* =============================================================================
+   17. Rol "Créditos"
+   El área de créditos (Clientes con créditos, Créditos abiertos, Créditos
+   realizados y las devoluciones de créditos) deja de ser del rol Vendedor y
+   pasa a este rol. Es un rol del sistema: no se puede renombrar ni eliminar.
+   No se asigna solo: el Administrador lo da en Asignar Rol a quien maneje
+   créditos (hasta entonces, solo el Administrador ve el área de créditos).
+   ============================================================================= */
+
+IF NOT EXISTS (SELECT 1 FROM dbo.SISTEMA_ROLES WHERE nombre = N'Créditos')
+    INSERT INTO dbo.SISTEMA_ROLES (nombre, descripcion, activo, createdAt, updatedAt)
+    VALUES (N'Créditos',
+            N'Crea créditos, registra pagos, ve los créditos realizados y hace devoluciones de créditos',
             1, GETDATE(), GETDATE());
 GO

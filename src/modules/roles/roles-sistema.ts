@@ -8,6 +8,8 @@ export const ROL_ENCARGADO_ALMACEN = 'Encargado de Almacen';
 export const ROL_KARDEX = 'Acceso al Kardex';
 // Pantalla Registro de productos (bloque 16 de sql/siam_scripts.sql)
 export const ROL_REGISTRO_PRODUCTOS = 'Registro de Productos';
+// Área de créditos, separada de Vendedor (bloque 17 de sql/siam_scripts.sql)
+export const ROL_CREDITOS = 'Créditos';
 
 /**
  * Vendedor, Revisor y Cuenta QR se pueden configurar en el .env (ROL_VENDEDOR,
@@ -22,6 +24,7 @@ export function rolesDelSistema(
     ROL_ENCARGADO_ALMACEN,
     ROL_KARDEX,
     ROL_REGISTRO_PRODUCTOS,
+    ROL_CREDITOS,
     env.ROL_VENDEDOR || 'Vendedor',
     env.ROL_REVISOR || 'Revisor',
     env.ROL_CUENTA_QR || 'Cuenta QR',

@@ -15,6 +15,7 @@ const JERARQUIA: { rol: string; palabras: string[] }[] = [
   },
   { rol: 'Revisor', palabras: ['REVISOR'] },
   { rol: 'Cuenta QR', palabras: ['CAJ'] },
+  { rol: 'Créditos', palabras: ['CREDITO', 'COBRA'] },
   { rol: 'Vendedor', palabras: ['VENDEDOR', 'VENTA'] },
 ];
 

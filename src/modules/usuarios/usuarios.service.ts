@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
 import { timingSafeEqual } from 'crypto';
 import { SearchUsuarioDto } from './dto/search-usuario.dto';
+import { ROL_CREDITOS } from '../roles/roles-sistema';
 
 // Firma de traspasos: intentos fallidos permitidos antes de bloquear
 const MAX_INTENTOS_FIRMA = 5;
@@ -32,6 +33,11 @@ export class UsuariosService {
   /** Rol que revisa físicamente los productos de una venta (bloque 12). */
   get rolRevisor(): string {
     return this.config.get<string>('ROL_REVISOR') ?? 'Revisor';
+  }
+
+  /** Rol del área de créditos (bloque 17): firma las devoluciones de créditos. */
+  get rolCreditos(): string {
+    return ROL_CREDITOS;
   }
 
   /** Rol dueño de una cuenta que recibe pagos por QR (bloque 12). */
