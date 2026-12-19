@@ -10,6 +10,12 @@ export class UpdateClienteExtensionDto {
   @Min(0)
   limite_credito?: number;
 
+  // Compras a crédito: false = sin crédito; true = con el tope limite_credito (> 0).
+  // Sin este campo, limite_credito se guarda como antes (0 = el del sistema anterior).
+  @IsBoolean()
+  @IsOptional()
+  credito_habilitado?: boolean;
+
   @IsNumber()
   @IsOptional()
   @Min(0)

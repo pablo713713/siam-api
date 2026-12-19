@@ -287,8 +287,10 @@ export class CreditosService {
   }
   /**
    * Créditos realizados ya pagados: C (pagado) y CD (pagado con descuento).
-   * Los más recientes primero, 200 por página por defecto. El rango de fechas
-   * filtra por la fecha del crédito (FEC_INICIO), igual que Ventas realizadas.
+   * Se ordenan por la fecha en que se terminaron de pagar (último pago; si no
+   * hay pagos, la última devolución o la fecha del crédito), así un crédito
+   * antiguo que se paga hoy aparece primero. 200 por página por defecto; el
+   * rango de fechas filtra por esa misma fecha de pago.
    */
   async findRealizados(
     cod_emp: string,
@@ -303,10 +305,25 @@ export class CreditosService {
       params.push(f.fecha);
       const hasta = esFecha(f.fechaFin) ? f.fechaFin : f.fecha;
       params.push(hasta);
-      cond.push(`c.FEC_INICIO >= @${params.length - 2} AND c.FEC_INICIO < DATEADD(DAY, 1, @${params.length - 1})`);
+      cond.push(`fc.F >= @${params.length - 2} AND fc.F < DATEADD(DAY, 1, @${params.length - 1})`);
     }
     const where = cond.join(' AND ');
     const desde = params.length; // índice de OFFSET; el siguiente es FETCH
+
+    // Fecha en que se terminó de pagar: último pago; si no hubo pagos (p. ej. se
+    // cerró con una devolución), la última devolución; si no, la del crédito.
+    const desdeCreditos = `
+      FROM CREDITO c
+      INNER JOIN CLIENTE cl ON cl.cod_cli = c.COD_CLI
+      INNER JOIN SUCURSAL s ON s.COD_SUC = cl.COD_SUC
+      OUTER APPLY (
+        SELECT SUM(p.TOTAL) as TOTAL_PAG, COUNT(*) as N_PAGOS, MAX(p.FECHA) as ULTIMO_PAGO
+        FROM PAGO_CREDITO p WHERE p.COD_CRE = c.COD_CRE
+      ) pag
+      OUTER APPLY (
+        SELECT MAX(d.FECHA) as ULTIMA_DEV FROM DEVOLUCION_CREDITO d WHERE d.COD_CRE = c.COD_CRE
+      ) ud
+      CROSS APPLY (SELECT COALESCE(pag.ULTIMO_PAGO, ud.ULTIMA_DEV, c.FEC_INICIO) as F) fc`;
 
     const filas: Record<string, unknown>[] = await this.dataSource.query(`
       SELECT
@@ -317,7 +334,7 @@ export class CreditosService {
         ISNULL(dev.TOTAL_DEV, 0) as totalDevuelto,
         ISNULL(pag.TOTAL_PAG, 0) as totalPagado,
         ISNULL(pag.N_PAGOS, 0)   as nroPagos,
-        pag.ULTIMO_PAGO          as fechaPago,
+        fc.F            as fechaPago,
         c.ESTADO        as estado,
         c.COD_USU       as codUsu,
         LTRIM(RTRIM(ISNULL(u.NOM_USU, '') + ' ' + ISNULL(u.AP_USU, ''))) as nomVendedor,
@@ -325,29 +342,19 @@ export class CreditosService {
         cl.NOM_CLI      as nomCliente,
         cl.APE_CLI      as apeCliente,
         cl.RAZON_SOCIAL as razonSocial
-      FROM CREDITO c
-      INNER JOIN CLIENTE cl ON cl.cod_cli = c.COD_CLI
-      INNER JOIN SUCURSAL s ON s.COD_SUC = cl.COD_SUC
+      ${desdeCreditos}
       LEFT JOIN USUARIO u ON u.COD_USU = c.COD_USU
       OUTER APPLY (
         SELECT SUM(ddc.TOTAL) as TOTAL_DEV FROM DET_DEVOLUCION_CREDITO ddc WHERE ddc.COD_CRE = c.COD_CRE
       ) dev
-      OUTER APPLY (
-        SELECT SUM(p.TOTAL) as TOTAL_PAG, COUNT(*) as N_PAGOS, MAX(p.FECHA) as ULTIMO_PAGO
-        FROM PAGO_CREDITO p WHERE p.COD_CRE = c.COD_CRE
-      ) pag
       WHERE ${where}
-      ORDER BY c.FEC_INICIO DESC, c.COD_CRE DESC
+      ORDER BY fc.F DESC, c.COD_CRE DESC
       OFFSET @${desde} ROWS FETCH NEXT @${desde + 1} ROWS ONLY
     `, [...params, (page - 1) * limit, limit]);
 
-    const cuenta = await this.dataSource.query(`
-      SELECT COUNT_BIG(*) as total
-      FROM CREDITO c
-      INNER JOIN CLIENTE cl ON cl.cod_cli = c.COD_CLI
-      INNER JOIN SUCURSAL s ON s.COD_SUC = cl.COD_SUC
-      WHERE ${where}
-    `, params);
+    const cuenta = await this.dataSource.query(
+      `SELECT COUNT_BIG(*) as total ${desdeCreditos} WHERE ${where}`, params,
+    );
     const total = Number(cuenta[0]?.total ?? 0);
 
     return {
@@ -430,7 +437,9 @@ export class CreditosService {
         WHERE ESTADO = 'A'
         GROUP BY COD_CLI
       ) uso ON uso.COD_CLI = cl.cod_cli
-      WHERE ${SQL_LIMITE_EFECTIVO} > 0
+      -- Con crédito habilitado, o que todavía deben (aunque se les haya quitado
+      -- el crédito): así se les pueden seguir registrando los pagos
+      WHERE (${SQL_LIMITE_EFECTIVO} > 0 OR ISNULL(uso.usado, 0) > 0)
         AND s.COD_EMP = @0
       ORDER BY cl.NOM_CLI ASC
     `, [cod_emp]);
@@ -439,6 +448,7 @@ export class CreditosService {
       ...c,
       // límite = creditoMaximo (efectivo), deuda = usado
       disponible: Math.max(0, Number(c.creditoMaximo) - Number(c.usado)),
+      habilitado: Number(c.creditoMaximo) > 0,
     }));
   }
 

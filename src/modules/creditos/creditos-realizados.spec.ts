@@ -43,7 +43,16 @@ describe('CreditosService.findRealizados', () => {
     });
   });
 
-  it('con rango de fechas filtra por la fecha del crédito', async () => {
+  it('ordena por la fecha en que se terminó de pagar', async () => {
+    const { service, llamadas } = armar();
+    await service.findRealizados('001');
+    expect(llamadas[0].sql).toContain(
+      'COALESCE(pag.ULTIMO_PAGO, ud.ULTIMA_DEV, c.FEC_INICIO)',
+    );
+    expect(llamadas[0].sql).toContain('ORDER BY fc.F DESC');
+  });
+
+  it('con rango de fechas filtra por la fecha de pago', async () => {
     const { service, llamadas } = armar();
     await service.findRealizados('001', {
       fecha: '2026-12-01',
@@ -51,9 +60,7 @@ describe('CreditosService.findRealizados', () => {
       page: 2,
     });
     const [lista, cuenta] = llamadas;
-    expect(lista.sql).toContain(
-      'c.FEC_INICIO >= @1 AND c.FEC_INICIO < DATEADD(DAY, 1, @2)',
-    );
+    expect(lista.sql).toContain('fc.F >= @1 AND fc.F < DATEADD(DAY, 1, @2)');
     expect(lista.params).toEqual(['001', '2026-12-01', '2026-12-15', 200, 200]);
     expect(cuenta.params).toEqual(['001', '2026-12-01', '2026-12-15']);
   });

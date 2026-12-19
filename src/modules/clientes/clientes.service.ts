@@ -274,6 +274,30 @@ export class ClientesService {
       throw new NotFoundException(`Cliente ${cod_cli} no encontrado`);
     }
 
+    // Habilitar / quitar el crédito: el tope se guarda en el perfil y también en
+    // CLIENTE.CREDITO_MAXIMO (el que usa el sistema anterior), para que los dos
+    // digan lo mismo. Sin crédito, ambos quedan en 0.
+    const { credito_habilitado, ...datos } = dto;
+    let creditoMaximo: number | null = null;
+    if (credito_habilitado !== undefined) {
+      if (credito_habilitado) {
+        if (!(Number(datos.limite_credito) > 0)) {
+          throw new BadRequestException('Para habilitar el crédito indique el tope de crédito (mayor a 0).');
+        }
+        creditoMaximo = Math.round(Number(datos.limite_credito) * 100) / 100;
+      } else {
+        creditoMaximo = 0;
+      }
+      datos.limite_credito = creditoMaximo;
+    }
+    let maximoAntes = 0;
+    if (creditoMaximo !== null) {
+      const filas: { m: number | null }[] = await this.clienteRepository.manager.query(
+        `SELECT CREDITO_MAXIMO as m FROM CLIENTE WHERE cod_cli = @0`, [cod_cli],
+      );
+      maximoAntes = Number(filas[0]?.m ?? 0);
+    }
+
     let extension = await this.extensionRepository.findOne({
       where: { cod_cli },
     });
@@ -284,18 +308,30 @@ export class ClientesService {
       : null;
 
     if (extension) {
-      Object.assign(extension, dto);
+      Object.assign(extension, datos);
     } else {
-      extension = this.extensionRepository.create({ cod_cli, ...dto });
+      extension = this.extensionRepository.create({ cod_cli, ...datos });
     }
 
-    const guardada = await this.extensionRepository.save(extension);
+    const guardada = await this.clienteRepository.manager.transaction(async (m) => {
+      const g = await m.save(extension);
+      if (creditoMaximo !== null) {
+        await m.query(`UPDATE CLIENTE SET CREDITO_MAXIMO = @0 WHERE cod_cli = @1`, [creditoMaximo, cod_cli]);
+      }
+      return g;
+    });
+
+    const textoCredito = credito_habilitado === undefined
+      ? (dto.limite_credito !== undefined ? ` (límite de crédito: ${dto.limite_credito || 'del sistema anterior'})` : '')
+      : credito_habilitado ? ` (crédito habilitado, tope Bs ${creditoMaximo})` : ' (crédito deshabilitado)';
     await this.auditoria.registrarSeguro({
       cod_usu, modulo: 'CLIENTE', accion: 'EDITAR', documento: String(cod_cli),
-      descripcion: `Editó la configuración del cliente ${cod_cli}` +
-        (dto.limite_credito !== undefined ? ` (límite de crédito: ${dto.limite_credito || 'del sistema anterior'})` : ''),
-      antes,
-      despues: Object.fromEntries(campos.map((c) => [c, guardada[c] ?? null])),
+      descripcion: `Editó la configuración del cliente ${cod_cli}${textoCredito}`,
+      antes: antes ? { ...antes, ...(creditoMaximo !== null ? { credito_maximo: maximoAntes } : {}) } : antes,
+      despues: {
+        ...Object.fromEntries(campos.map((c) => [c, guardada[c] ?? null])),
+        ...(creditoMaximo !== null ? { credito_maximo: creditoMaximo } : {}),
+      },
     });
     return guardada;
   }
