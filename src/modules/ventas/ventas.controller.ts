@@ -3,6 +3,7 @@ import {
   Body, Param, Query, Request,
 } from '@nestjs/common';
 import { VentasService } from './ventas.service';
+import { AutorizacionPrecioDto } from './dto/autorizacion-precio.dto';
 import { CreateVentaDto } from './dto/create-venta.dto';
 import { RegistrarTipoCambioDto } from './dto/registrar-tipo-cambio.dto';
 import { RevisarVentaDto } from './dto/revisar-venta.dto';
@@ -16,6 +17,15 @@ export class VentasController {
   constructor(private readonly ventasService: VentasService) {}
 
   // La venta queda a nombre del usuario del token (no del body)
+  // Verifica la firma del Administrador antes de elegir la forma de pago
+  // (la venta vuelve a verificarla al registrarse)
+  @Roles('Vendedor', 'Administrador')
+  @Post('autorizacion-precio/verificar')
+  async verificarAutorizacionPrecio(@Body() dto: AutorizacionPrecioDto, @CodEmp() cod_emp: string) {
+    const admin = await this.ventasService.verificarAutorizacionPrecio(dto, cod_emp);
+    return { cod_usu: admin.cod_usu, nombre: admin.nombreCompleto };
+  }
+
   @Roles('Vendedor', 'Administrador')
   @Post()
   create(@Body() dto: CreateVentaDto, @CurrentUser('cod_usu') cod_usu: string, @CodEmp() cod_emp: string) {

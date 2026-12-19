@@ -1,4 +1,9 @@
-import { precioBaseBs, validarPreciosMinimos } from './precio-minimo';
+import {
+  mensajeBajoMinimo,
+  precioBaseBs,
+  preciosBajoMinimo,
+  validarPreciosMinimos,
+} from './precio-minimo';
 
 describe('precioBaseBs', () => {
   it('usa el precio Mayor y redondea hacia arriba', () => {
@@ -47,5 +52,34 @@ describe('validarPreciosMinimos', () => {
     await expect(
       validarPreciosMinimos(db, '01', [{ id_fab: 5, precio: 260 }], 10),
     ).rejects.toThrow('mínimo');
+  });
+});
+
+describe('preciosBajoMinimo', () => {
+  const db = {
+    query: (sql: string) =>
+      Promise.resolve(
+        sql.includes('CAMBIO_DOLAR_PARALELO')
+          ? [{ tc: 10 }]
+          : [
+              { idFab: 5, pmay: 24.99, plis: 27.16, descPro: 'AMORTIGUADOR' },
+              { idFab: 6, pmay: 10, plis: 12, descPro: 'FILTRO' },
+            ],
+      ),
+  };
+  it('devuelve solo los productos bajo el Mayor, sin lanzar error', async () => {
+    const bajos = await preciosBajoMinimo(db, '01', [
+      { id_fab: 5, precio: 200 },
+      { id_fab: 6, precio: 100 },
+    ]);
+    expect(bajos).toEqual([
+      { id_fab: 5, descPro: 'AMORTIGUADOR', precio: 200, minimo: 250 },
+    ]);
+    expect(mensajeBajoMinimo(bajos[0])).toContain('mínimo es Bs 250');
+  });
+  it('sigue rechazando decimales', async () => {
+    await expect(
+      preciosBajoMinimo(db, '01', [{ id_fab: 5, precio: 200.5 }]),
+    ).rejects.toThrow('entero');
   });
 });
