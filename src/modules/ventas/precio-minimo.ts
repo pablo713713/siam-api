@@ -75,6 +75,64 @@ export async function preciosMinimos(
   return res;
 }
 
+/** Producto cuyo precio quedó por debajo del precio Mayor. */
+export interface PrecioBajoMinimo {
+  id_fab: number;
+  descPro: string;
+  precio: number; // precio efectivo (con el descuento global aplicado)
+  minimo: number;
+}
+
+/** Mensaje de error para un precio bajo el Mayor. */
+export function mensajeBajoMinimo(b: PrecioBajoMinimo): string {
+  const nombre = b.descPro ? `"${b.descPro}"` : `ID_FAB ${b.id_fab}`;
+  const p = b.precio % 1 ? b.precio.toFixed(2) : String(b.precio);
+  return `El precio de ${nombre} (Bs ${p}) está por debajo del precio Mayor: el mínimo es Bs ${b.minimo}.`;
+}
+
+/**
+ * Revisa los precios: deben ser enteros (si no, lanza error) y devuelve los
+ * que quedaron por debajo del precio Mayor. `descuentoPct` es el descuento
+ * global del documento (se aplica sobre el precio).
+ */
+export async function preciosBajoMinimo(
+  db: Db,
+  cod_emp: string,
+  items: { id_fab: number; precio: number }[],
+  descuentoPct = 0,
+): Promise<PrecioBajoMinimo[]> {
+  if (items.length === 0) return [];
+  const minimos = await preciosMinimos(
+    db,
+    cod_emp,
+    items.map((i) => i.id_fab),
+  );
+  const bajos: PrecioBajoMinimo[] = [];
+  for (const it of items) {
+    const precio = Number(it.precio);
+    const info = minimos.get(Number(it.id_fab));
+    if (!Number.isInteger(precio)) {
+      const nombre = info?.descPro
+        ? `"${info.descPro}"`
+        : `ID_FAB ${it.id_fab}`;
+      throw new BadRequestException(
+        `El precio de ${nombre} debe ser un número entero (Bs ${precio}).`,
+      );
+    }
+    if (!info || info.minimo <= 0) continue;
+    const efectivo = precio * (1 - (Number(descuentoPct) || 0) / 100);
+    if (efectivo + 1e-6 < info.minimo) {
+      bajos.push({
+        id_fab: Number(it.id_fab),
+        descPro: info.descPro,
+        precio: efectivo,
+        minimo: info.minimo,
+      });
+    }
+  }
+  return bajos;
+}
+
 /**
  * Valida que cada precio sea entero y no esté por debajo del precio Mayor.
  * `descuentoPct` es el descuento global del documento (se aplica sobre el precio).
@@ -85,27 +143,6 @@ export async function validarPreciosMinimos(
   items: { id_fab: number; precio: number }[],
   descuentoPct = 0,
 ): Promise<void> {
-  if (items.length === 0) return;
-  const minimos = await preciosMinimos(
-    db,
-    cod_emp,
-    items.map((i) => i.id_fab),
-  );
-  for (const it of items) {
-    const precio = Number(it.precio);
-    const info = minimos.get(Number(it.id_fab));
-    const nombre = info?.descPro ? `"${info.descPro}"` : `ID_FAB ${it.id_fab}`;
-    if (!Number.isInteger(precio)) {
-      throw new BadRequestException(
-        `El precio de ${nombre} debe ser un número entero (Bs ${precio}).`,
-      );
-    }
-    if (!info || info.minimo <= 0) continue;
-    const efectivo = precio * (1 - (Number(descuentoPct) || 0) / 100);
-    if (efectivo + 1e-6 < info.minimo) {
-      throw new BadRequestException(
-        `El precio de ${nombre} (Bs ${efectivo % 1 ? efectivo.toFixed(2) : efectivo}) está por debajo del precio Mayor: el mínimo es Bs ${info.minimo}.`,
-      );
-    }
-  }
+  const bajos = await preciosBajoMinimo(db, cod_emp, items, descuentoPct);
+  if (bajos.length) throw new BadRequestException(mensajeBajoMinimo(bajos[0]));
 }

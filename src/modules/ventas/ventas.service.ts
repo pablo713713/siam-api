@@ -10,9 +10,10 @@ import { CreateVentaDto } from './dto/create-venta.dto';
 import { ConfigService } from '@nestjs/config';
 import { TraspasoEstadosService } from '../productos/traspaso-estados.service';
 import { ProductosService } from '../productos/productos.service';
-import { preciosMinimos, validarPreciosMinimos } from './precio-minimo';
+import { mensajeBajoMinimo, preciosBajoMinimo, preciosMinimos, validarPreciosMinimos } from './precio-minimo';
 import { PagosQrService } from '../pagos-qr/pagos-qr.service';
-import { UsuariosService } from '../usuarios/usuarios.service';
+import { UsuariosService, type Firmante } from '../usuarios/usuarios.service';
+import { AutorizacionPrecioDto } from './dto/autorizacion-precio.dto';
 import { RevisarVentaDto } from './dto/revisar-venta.dto';
 import { COD_SUC_PRINCIPAL as COD_SUC_MOTORZONE } from '../almacenes/almacenes.constants';
 
@@ -60,16 +61,34 @@ export class VentasService {
     return `${prefix}${sec}`;
   }
 
+  /**
+   * Firma del Administrador que autoriza vender por debajo del precio Mayor.
+   * Usuario activo de la empresa, con rol Administrador y su contraseña.
+   */
+  async verificarAutorizacionPrecio(a: AutorizacionPrecioDto, cod_emp: string): Promise<Firmante> {
+    return this.usuarios.verificarFirma(a.cod_usu_admin, a.password_admin, cod_emp, 'Administrador');
+  }
+
   // ─────────────────────────────────────────
   // Registrar venta contado
   // ─────────────────────────────────────────
   async create(dto: CreateVentaDto, cod_usu: string, cod_emp: string) {
-    // Precio entero y nunca por debajo del precio Mayor (en Bs, al dólar paralelo vigente)
-    await validarPreciosMinimos(
+    // Precio entero y no por debajo del precio Mayor (en Bs, al dólar paralelo
+    // vigente), salvo que un Administrador lo autorice con su firma.
+    const bajos = await preciosBajoMinimo(
       this.dataSource, cod_emp,
       dto.items.map((i) => ({ id_fab: i.id_fab, precio: i.precio_venta })),
       dto.descuento ?? 0,
     );
+    let autorizador: Firmante | null = null;
+    if (bajos.length) {
+      if (!dto.autorizacion) {
+        throw new BadRequestException(
+          `${mensajeBajoMinimo(bajos[0])} Para venderlo así, use "Confirmar venta bajo autorización".`,
+        );
+      }
+      autorizador = await this.verificarAutorizacionPrecio(dto.autorizacion, cod_emp);
+    }
 
     // Pago por QR: firma el dueño de la cuenta QR antes de registrar nada.
     // Si la firma falla, no se registra la venta y se puede elegir otra forma de pago.
@@ -101,17 +120,41 @@ export class VentasService {
         cod_usu, modulo: 'VENTA', accion: (dto.estado ?? 'C') === 'P' ? 'PREVENTA' : 'CREAR',
         documento: venta.cod_venta,
         descripcion: `Venta ${venta.cod_venta} por Bs ${venta.total.toFixed(2)} (${dto.items.length} producto(s))`
-          + this.pagosQr.sufijoAuditoria(cuentaQr),
+          + this.pagosQr.sufijoAuditoria(cuentaQr)
+          + (autorizador ? ` · bajo el precio Mayor, autorizada por ${autorizador.nombreCompleto}` : ''),
         despues: {
+          ...(autorizador ? { autorizacionPrecio: { cod_usu: autorizador.cod_usu, nombre: autorizador.nombreCompleto } } : {}),
           pago: cuentaQr ? { metodo: 'QR', cuentaQr: cuentaQr.cod_usu, nombreCuentaQr: cuentaQr.nombreCompleto } : { metodo: 'EFECTIVO' },
           cliente: dto.cod_cli, total: venta.total, estado: dto.estado ?? 'C', descuento: dto.descuento ?? 0,
           items: dto.items.map((i) => ({ id_fab: i.id_fab, cod_fab: i.cod_fab, cantidad: i.cantidad, precio: i.precio_venta })),
         },
       }, queryRunner);
 
+      // Registro aparte, a nombre del Administrador que firmó
+      if (autorizador) {
+        const codFab = new Map(dto.items.map((i) => [Number(i.id_fab), i]));
+        const motivo = dto.autorizacion?.motivo?.trim() || null;
+        await this.auditoria.registrar({
+          cod_usu: autorizador.cod_usu, modulo: 'VENTA', accion: 'AUTORIZAR_PRECIO',
+          documento: venta.cod_venta,
+          descripcion: `Autorizó vender ${bajos.length} producto(s) bajo el precio Mayor en la venta ${venta.cod_venta} de ${cod_usu}`
+            + (motivo ? `. Motivo: ${motivo}` : ''),
+          despues: {
+            vendedor: cod_usu,
+            autorizadoPor: { cod_usu: autorizador.cod_usu, nombre: autorizador.nombreCompleto },
+            motivo,
+            productos: bajos.map((b) => ({
+              id_fab: b.id_fab, cod_fab: codFab.get(b.id_fab)?.cod_fab ?? null, descripcion: b.descPro,
+              cantidad: codFab.get(b.id_fab)?.cantidad ?? null, precio: b.precio, precioMayor: b.minimo,
+            })),
+          },
+        }, queryRunner);
+      }
+
       await queryRunner.commitTransaction();
 
       return {
+        autorizadoPor: autorizador?.nombreCompleto ?? null,
         cod_venta: venta.cod_venta,
         total: venta.total,
         items: dto.items.length,

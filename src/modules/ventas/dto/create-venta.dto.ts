@@ -4,6 +4,7 @@ import {
   IsArray, ValidateNested, IsInt, IsPositive, IsNumber, Min,
 } from 'class-validator';
 import { PagoDto } from '../../pagos-qr/dto/pago.dto';
+import { AutorizacionPrecioDto } from './autorizacion-precio.dto';
 
 export class DistribucionAlmacenDto {
   @IsString()
@@ -81,6 +82,13 @@ export class CreateVentaDto {
   @ValidateNested()
   @Type(() => PagoDto)
   pago?: PagoDto;
+
+  // Firma de un Administrador: solo hace falta si algún precio está por
+  // debajo del precio Mayor ("Confirmar venta bajo autorización")
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => AutorizacionPrecioDto)
+  autorizacion?: AutorizacionPrecioDto;
 
   // Se ignora: la venta se registra a nombre del usuario del token.
   // Si se envía y no coincide con el token, la API responde 403.
