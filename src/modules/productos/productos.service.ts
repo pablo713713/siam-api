@@ -63,20 +63,42 @@ export function calcularTipoTraspaso(
   return 'ENTRE_ALMACENES';
 }
 
-/**
- * Término para CONTAINS (full-text). Las comillas dobles rompen la sintaxis
- * del predicado y daban 500 (BUG-F2.3 / SEC-S5.1): se quitan. Si no queda
- * ninguna letra o número, no se usa full-text (null).
- */
-export function terminoFullText(q: string | undefined | null): string | null {
-  const limpio = String(q ?? '').replace(/"/g, ' ').replace(/\s+/g, ' ').trim();
-  return /[\p{L}\p{N}]/u.test(limpio) ? `"${limpio}*"` : null;
-}
-
 /** Patrón LIKE "contiene" que trata %, _ y [ del usuario como texto literal. */
 export function patronLike(q: string | undefined | null): string {
   const escapado = String(q ?? '').trim().replace(/[[%_]/g, (c) => `[${c}]`);
   return `%${escapado}%`;
+}
+
+/** Palabras que se usan como máximo en una búsqueda de productos. */
+export const MAX_PALABRAS_BUSQUEDA = 8;
+
+/**
+ * Filtro de búsqueda de productos con LIKE (sin Full-Text).
+ *
+ * Separa lo escrito en palabras y exige que cada una aparezca en la
+ * descripción o en el código de fábrica, en cualquier parte y sin distinguir
+ * mayúsculas ni tildes: "oso peluche" encuentra "OSO DE PELUCHE" y "uche"
+ * encuentra "PELUCHE". Los parámetros empiezan en @desde para no chocar con
+ * los demás de la consulta. Sin palabras, no filtra.
+ */
+export function filtroBusquedaProductos(
+  q: string | undefined | null,
+  desde: number,
+): { sql: string; params: string[] } {
+  const palabras = String(q ?? '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, MAX_PALABRAS_BUSQUEDA);
+  if (!palabras.length) return { sql: '1 = 1', params: [] };
+  const ci = 'COLLATE SQL_Latin1_General_CP1_CI_AI';
+  const sql = palabras
+    .map((_, i) => {
+      const p = `@${desde + i}`;
+      return `(p.DESC_PRO LIKE ${p} ${ci} OR pp.COD_FAB LIKE ${p} ${ci})`;
+    })
+    .join(' AND ');
+  return { sql, params: palabras.map(patronLike) };
 }
 
 @Injectable()
@@ -93,9 +115,7 @@ export class ProductosService {
   async search(searchDto: SearchProductoDto, cod_emp: string) {
     const { q, limit } = searchDto;
     const take = limit || 20;
-    const term = terminoFullText(q);
-    const termLike = patronLike(q);
-    const filtroDesc = term ? 'CONTAINS(p.DESC_PRO, @0) OR' : '';
+    const filtro = filtroBusquedaProductos(q, 2);
 
     const items = await this.dataSource.query(`
       SELECT
@@ -123,14 +143,11 @@ export class ProductosService {
       LEFT JOIN PROVEEDOR pr ON pr.COD_PROV = pp.COD_PROV
       WHERE p.ESTADO = 'A'
       AND pp.BAJA = 'N'
-      AND p.COD_EMP = @3
-      AND (
-        ${filtroDesc}
-        pp.COD_FAB LIKE @1 COLLATE SQL_Latin1_General_CP1_CI_AI
-      )
+      AND p.COD_EMP = @1
+      AND (${filtro.sql})
       ORDER BY p.DESC_PRO ASC, pp.ID_FAB ASC
-      OFFSET 0 ROWS FETCH NEXT @2 ROWS ONLY
-    `, [term, termLike, take, cod_emp]);
+      OFFSET 0 ROWS FETCH NEXT @0 ROWS ONLY
+    `, [take, cod_emp, ...filtro.params]);
 
     return { data: items, limit: take };
   }
@@ -187,10 +204,9 @@ export class ProductosService {
     const ordenSql = `${COLUMNAS_ORDEN[orden] ?? 'pp.COD_FAB'} ${dir === 'desc' ? 'DESC' : 'ASC'}`;
     // Stock en el almacén elegido (p. ej. el de origen de un traspaso)
     const colStock = cod_suc ? ', ISNULL(spa.CANTIDAD, 0) as stockAlmacen' : '';
-    const joinStock = cod_suc ? 'LEFT JOIN SUC_PRO_PROV spa ON spa.ID_FAB = pp.ID_FAB AND spa.COD_SUC = @5' : '';
-    const term = terminoFullText(q);
-    const termLike = patronLike(q);
-    const filtroDesc = term ? 'CONTAINS(p.DESC_PRO, @0) OR' : '';
+    const joinStock = cod_suc ? 'LEFT JOIN SUC_PRO_PROV spa ON spa.ID_FAB = pp.ID_FAB AND spa.COD_SUC = @3' : '';
+    const filtro = filtroBusquedaProductos(q, cod_suc ? 4 : 3);
+    const filtroTotal = filtroBusquedaProductos(q, 1);
 
     if (!q || !String(q).trim()) {
       return { data: [], meta: { total: 0, page, limit, totalPages: 0 } };
@@ -224,14 +240,11 @@ export class ProductosService {
       ${joinStock}
       WHERE p.ESTADO = 'A'
       AND pp.BAJA = 'N'
-      AND p.COD_EMP = @2
-      AND (
-        ${filtroDesc}
-        pp.COD_FAB LIKE @1 COLLATE SQL_Latin1_General_CP1_CI_AI
-      )
+      AND p.COD_EMP = @0
+      AND (${filtro.sql})
       ORDER BY ${ordenSql}, pp.ID_FAB ASC
-      OFFSET @3 ROWS FETCH NEXT @4 ROWS ONLY
-    `, [term, termLike, cod_emp, skip, limit, ...(cod_suc ? [cod_suc] : [])]);
+      OFFSET @1 ROWS FETCH NEXT @2 ROWS ONLY
+    `, [cod_emp, skip, limit, ...(cod_suc ? [cod_suc] : []), ...filtro.params]);
 
     const countResult = await this.dataSource.query(`
       SELECT COUNT(*) as total
@@ -239,12 +252,9 @@ export class ProductosService {
       INNER JOIN PROV_PRO pp ON pp.ID_PRO = p.ID_PRO
       WHERE p.ESTADO = 'A'
       AND pp.BAJA = 'N'
-      AND p.COD_EMP = @2
-      AND (
-        ${filtroDesc}
-        pp.COD_FAB LIKE @1 COLLATE SQL_Latin1_General_CP1_CI_AI
-      )
-    `, [term, termLike, cod_emp]);
+      AND p.COD_EMP = @0
+      AND (${filtroTotal.sql})
+    `, [cod_emp, ...filtroTotal.params]);
 
     const total = Number(countResult[0]?.total || 0);
 

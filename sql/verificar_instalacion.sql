@@ -53,23 +53,7 @@ SELECT 'Estados de salidas (CK_STA_ESTADO)',
                          WHERE name = 'CK_STA_ESTADO' AND definition LIKE '%COMPLETADO%') THEN 'OK' ELSE 'FALTA' END,
        'Bloque 11';
 
--- 4. Búsqueda de productos (Full-Text)
-INSERT INTO @r (chequeo, estado, detalle)
-SELECT 'Full-Text instalado en la instancia',
-       CASE WHEN FULLTEXTSERVICEPROPERTY('IsFullTextInstalled') = 1 THEN 'OK' ELSE 'FALTA' END,
-       CASE WHEN FULLTEXTSERVICEPROPERTY('IsFullTextInstalled') = 1 THEN ''
-            ELSE 'Instalar el componente (README) y volver a ejecutar el bloque 15' END;
-
-INSERT INTO @r (chequeo, estado, detalle)
-SELECT 'Índice Full-Text en ' + t.nombre,
-       CASE WHEN fi.object_id IS NULL THEN 'FALTA' WHEN fi.is_enabled = 0 THEN 'FALTA' ELSE 'OK' END,
-       CASE WHEN fi.object_id IS NULL THEN 'Ejecutar el bloque 15 de sql/siam_scripts.sql'
-            WHEN fi.is_enabled = 0 THEN 'El índice existe pero está desactivado'
-            WHEN OBJECTPROPERTYEX(fi.object_id, 'TableFulltextPopulateStatus') <> 0
-                 THEN 'Se está llenando en segundo plano: la búsqueda puede dar resultados incompletos unos minutos'
-            ELSE '' END
-FROM (VALUES ('PRODUCTO'), ('MARCA'), ('MODELO')) AS t (nombre)
-LEFT JOIN sys.fulltext_indexes fi ON fi.object_id = OBJECT_ID('dbo.' + t.nombre);
+-- 4. (La búsqueda de productos usa LIKE: no necesita Full-Text)
 
 -- 5. Primer administrador
 IF OBJECT_ID('dbo.SISTEMA_USUARIO_ROL', 'U') IS NOT NULL
