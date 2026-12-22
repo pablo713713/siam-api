@@ -23,7 +23,8 @@ FROM (VALUES
     ('SISTEMA_ROLES'), ('SISTEMA_USUARIO_ROL'), ('SISTEMA_USUARIO_ALMACEN'), ('CLIENTE_EXTENSION'),
     ('SISTEMA_TRASPASO_AUTORIZACION'), ('SISTEMA_TRASPASO_DET'), ('SISTEMA_TRASPASO_VENTA'),
     ('SISTEMA_PRODUCTO_AUDITORIA'), ('SISTEMA_DEVOLUCION_REGISTRO'), ('SISTEMA_AUDITORIA'),
-    ('SISTEMA_PAGO_QR'), ('SISTEMA_USUARIO_KARDEX'), ('SISTEMA_ALMACEN_CONFIG')
+    ('SISTEMA_PAGO_QR'), ('SISTEMA_USUARIO_KARDEX'), ('SISTEMA_ALMACEN_CONFIG'),
+    ('SISTEMA_REPORTE'), ('SISTEMA_REPORTE_MOD_AUTO')
 ) AS t (nombre);
 
 -- 2. Roles
@@ -34,7 +35,7 @@ IF OBJECT_ID('dbo.SISTEMA_ROLES', 'U') IS NOT NULL
            CASE WHEN x.id IS NULL THEN 'Ejecutar sql/siam_scripts.sql' WHEN x.activo = 0 THEN 'El rol está desactivado' ELSE '' END
     FROM (VALUES ('Administrador'), ('Encargado de Almacen'), ('Vendedor'),
                  ('Revisor'), ('Cuenta QR'), ('Acceso al Kardex'),
-                 ('Registro de Productos'), (N'Créditos')) AS r (nombre)
+                 ('Registro de Productos'), (N'Créditos'), (N'Reportes')) AS r (nombre)
     LEFT JOIN dbo.SISTEMA_ROLES x ON x.nombre = r.nombre;
 
 -- 3. Reglas que cambiaron en bloques posteriores

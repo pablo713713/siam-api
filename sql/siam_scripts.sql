@@ -40,6 +40,7 @@
     15. (Sin uso) Antes creaba los índices Full-Text; la búsqueda ya usa LIKE
     16. Rol "Registro de Productos" (pantalla para registrar productos nuevos)
     17. Rol "Créditos" (área de créditos, separada de Vendedor)
+    18. Reportes de existencias: rol "Reportes" y reportes guardados
    ============================================================================= */
 
 /* =============================================================================
@@ -729,4 +730,58 @@ IF NOT EXISTS (SELECT 1 FROM dbo.SISTEMA_ROLES WHERE nombre = N'Créditos')
     VALUES (N'Créditos',
             N'Crea créditos, registra pagos, ve los créditos realizados y hace devoluciones de créditos',
             1, GETDATE(), GETDATE());
+GO
+
+/* =============================================================================
+   18. Reportes de existencias
+   Rol "Reportes" (área de reportes) y los reportes guardados: los filtros, los
+   almacenes elegidos y el MOD AUTO que el encargado asigna a cada producto en el
+   segundo reporte. Las cantidades y el CIFF no se guardan: se leen al abrir el
+   reporte, así siempre muestran el stock del momento.
+   ============================================================================= */
+
+IF NOT EXISTS (SELECT 1 FROM dbo.SISTEMA_ROLES WHERE nombre = N'Reportes')
+    INSERT INTO dbo.SISTEMA_ROLES (nombre, descripcion, activo, createdAt, updatedAt)
+    VALUES (N'Reportes',
+            N'Genera reportes de existencias por almacén, agrupa por MOD AUTO y los exporta a Excel y PDF',
+            1, GETDATE(), GETDATE());
+GO
+
+IF OBJECT_ID('dbo.SISTEMA_REPORTE', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.SISTEMA_REPORTE (
+        ID_REPORTE        INT IDENTITY(1,1) NOT NULL,
+        COD_EMP           VARCHAR(3)     NOT NULL,
+        NOMBRE            NVARCHAR(100)  NOT NULL,
+        FILTRO_COD_FAB    NVARCHAR(100)  NULL,
+        FILTRO_DESC       NVARCHAR(150)  NULL,
+        ALMACENES         VARCHAR(400)   NOT NULL,      -- COD_SUC separados por coma
+        COD_USU           VARCHAR(7)     NOT NULL,      -- quien lo creó
+        COD_USU_MOD       VARCHAR(7)     NOT NULL,      -- quien lo guardó por última vez
+        CREADO            DATETIME2(0)   NOT NULL
+            CONSTRAINT DF_SRE_CREADO DEFAULT (DATEADD(HOUR, -4, SYSUTCDATETIME())),
+        MODIFICADO        DATETIME2(0)   NOT NULL
+            CONSTRAINT DF_SRE_MODIFICADO DEFAULT (DATEADD(HOUR, -4, SYSUTCDATETIME())),
+
+        CONSTRAINT PK_SISTEMA_REPORTE PRIMARY KEY (ID_REPORTE),
+        CONSTRAINT FK_SRE_USU     FOREIGN KEY (COD_USU)     REFERENCES dbo.USUARIO (COD_USU),
+        CONSTRAINT FK_SRE_USU_MOD FOREIGN KEY (COD_USU_MOD) REFERENCES dbo.USUARIO (COD_USU)
+    );
+
+    CREATE INDEX IX_SRE_EMP ON dbo.SISTEMA_REPORTE (COD_EMP, MODIFICADO);
+END
+GO
+
+IF OBJECT_ID('dbo.SISTEMA_REPORTE_MOD_AUTO', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.SISTEMA_REPORTE_MOD_AUTO (
+        ID_REPORTE  INT            NOT NULL,
+        ID_FAB      INT            NOT NULL,
+        MOD_AUTO    NVARCHAR(200)  NOT NULL,
+
+        CONSTRAINT PK_SISTEMA_REPORTE_MOD_AUTO PRIMARY KEY (ID_REPORTE, ID_FAB),
+        CONSTRAINT FK_SRMA_REPORTE FOREIGN KEY (ID_REPORTE)
+            REFERENCES dbo.SISTEMA_REPORTE (ID_REPORTE) ON DELETE CASCADE
+    );
+END
 GO
