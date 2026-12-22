@@ -63,6 +63,7 @@ describe('VentasService.create — precio bajo el Mayor', () => {
       auditoria as never,
       pagosQr as never,
       usuarios as never,
+      { disponible: () => Promise.resolve(false) } as never,
     );
     const registrarVenta = jest
       .spyOn(service, 'registrarVentaEnTransaccion')

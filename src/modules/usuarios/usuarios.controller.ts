@@ -46,7 +46,7 @@ export class UsuariosController {
   //  - revisor:   usuarios con rol Revisor, sin el usuario que consulta (no revisa su propia venta)
   //  - cuenta-qr: usuarios con rol Cuenta QR
   //  - creditos:  usuarios con rol Créditos (firman las devoluciones de créditos)
-  @Roles('Vendedor', 'Administrador', ROL_CREDITOS)
+  @Roles('Vendedor', 'Administrador', ROL_CREDITOS, 'Revisor')
   @Get('con-rol/:tipo')
   getConRol(
     @Param('tipo') tipo: string,

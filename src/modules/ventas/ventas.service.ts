@@ -1,11 +1,13 @@
 import {
   Injectable,
   BadRequestException,
+  ConflictException,
   NotFoundException,
 } from '@nestjs/common';
 import { DataSource, QueryRunner } from 'typeorm';
 import { listarRegistroDevoluciones } from '../devoluciones/registro-devolucion';
-import { AuditoriaService } from '../auditoria/auditoria.service';
+import { AuditoriaService, type EntradaAuditoria } from '../auditoria/auditoria.service';
+import { RevisionesVentaService, type OrigenRevision } from './revisiones-venta.service';
 import { CreateVentaDto } from './dto/create-venta.dto';
 import { ConfigService } from '@nestjs/config';
 import { TraspasoEstadosService } from '../productos/traspaso-estados.service';
@@ -33,7 +35,24 @@ export class VentasService {
     private readonly auditoria: AuditoriaService,
     private readonly pagosQr: PagosQrService,
     private readonly usuarios: UsuariosService,
+    private readonly revisiones: RevisionesVentaService,
   ) {}
+
+  /** Mensaje cuando el vendedor aún tiene una preventa sin revisar. */
+  private mensajePendiente(p: { codVenta: string }) {
+    return `Tu preventa ${p.codVenta} todavía no fue revisada. Un revisor tiene que firmarla `
+      + '(desde tu PC o desde "Revisiones pendientes") antes de registrar otra preventa.';
+  }
+
+  /** Preventa del vendedor que espera revisión (null si no tiene). */
+  async revisionPendienteDe(cod_usu: string) {
+    return this.revisiones.pendienteDeVendedor(cod_usu);
+  }
+
+  /** Preventas de la empresa que esperan la firma de un revisor. */
+  async revisionesPendientes(cod_emp: string) {
+    return this.revisiones.listarPendientes(cod_emp);
+  }
 
   // ─────────────────────────────────────────
   // Generar COD_VENTA: {COD_USU(7)}{YYYY(4)}{secuencial(3)}
@@ -73,6 +92,14 @@ export class VentasService {
   // Registrar venta contado
   // ─────────────────────────────────────────
   async create(dto: CreateVentaDto, cod_usu: string, cod_emp: string) {
+    // Una preventa a la vez: hasta que un revisor firme la anterior
+    const esPreventa = (dto.estado ?? 'C') === 'P';
+    const conRevision = esPreventa && (await this.revisiones.disponible());
+    if (conRevision) {
+      const pendiente = await this.revisiones.pendienteDeVendedor(cod_usu);
+      if (pendiente) throw new ConflictException(this.mensajePendiente(pendiente));
+    }
+
     // Precio entero y no por debajo del precio Mayor (en Bs, al dólar paralelo
     // vigente), salvo que un Administrador lo autorice con su firma.
     const bajos = await preciosBajoMinimo(
@@ -99,6 +126,12 @@ export class VentasService {
     await queryRunner.startTransaction();
 
     try {
+      // Mismo control dentro de la transacción, con bloqueo (dos preventas a la vez)
+      if (conRevision) {
+        const pendiente = await this.revisiones.pendienteDeVendedor(cod_usu, queryRunner);
+        if (pendiente) throw new ConflictException(this.mensajePendiente(pendiente));
+      }
+
       const venta = await this.registrarVentaEnTransaccion(queryRunner, {
         cod_usu,
         cod_cli: dto.cod_cli,
@@ -116,8 +149,8 @@ export class VentasService {
         });
       }
 
-      await this.auditoria.registrar({
-        cod_usu, modulo: 'VENTA', accion: (dto.estado ?? 'C') === 'P' ? 'PREVENTA' : 'CREAR',
+      const registroVenta: EntradaAuditoria = {
+        cod_usu, modulo: 'VENTA', accion: esPreventa ? 'PREVENTA' : 'CREAR',
         documento: venta.cod_venta,
         descripcion: `Venta ${venta.cod_venta} por Bs ${venta.total.toFixed(2)} (${dto.items.length} producto(s))`
           + this.pagosQr.sufijoAuditoria(cuentaQr)
@@ -128,7 +161,15 @@ export class VentasService {
           cliente: dto.cod_cli, total: venta.total, estado: dto.estado ?? 'C', descuento: dto.descuento ?? 0,
           items: dto.items.map((i) => ({ id_fab: i.id_fab, cod_fab: i.cod_fab, cantidad: i.cantidad, precio: i.precio_venta })),
         },
-      }, queryRunner);
+      };
+      if (conRevision) {
+        // El registro de la preventa se sube a Auditoría recién cuando un revisor firma
+        await this.revisiones.registrarPendiente(queryRunner, {
+          cod_venta: venta.cod_venta, cod_emp, cod_usu, auditoria: registroVenta,
+        });
+      } else {
+        await this.auditoria.registrar(registroVenta, queryRunner);
+      }
 
       // Registro aparte, a nombre del Administrador que firmó
       if (autorizador) {
@@ -159,6 +200,7 @@ export class VentasService {
         total: venta.total,
         items: dto.items.length,
         pagoQr: cuentaQr?.nombreCompleto ?? null,
+        revisionPendiente: conRevision,
         message: 'Venta registrada correctamente',
       };
     } catch (err) {
@@ -273,8 +315,11 @@ export class VentasService {
     limit = 20,
     estado?: string,
     cod_emp?: string,
+    /** Confirmar venta: preventas (P) y confirmadas que aún esperan revisión. */
+    pendientes = false,
   ) {
     const skip = (page - 1) * limit;
+    const conRevision = pendientes && (await this.revisiones.disponible());
     const params: any[] = [];
     const conditions: string[] = [];
 
@@ -286,7 +331,12 @@ export class VentasService {
       conditions.push(`v.FECHA >= @${params.length - 1} AND v.FECHA < DATEADD(DAY, 1, @${params.length - 1})`);
     }
 
-    if (estado) {
+    if (pendientes) {
+      conditions.push(conRevision
+        ? `(v.ESTADO = 'P' OR (v.ESTADO = 'C' AND EXISTS (
+             SELECT 1 FROM SISTEMA_VENTA_REVISION svr WHERE svr.COD_VENTA = v.COD_VENTA AND svr.ESTADO = 'P')))`
+        : `v.ESTADO = 'P'`);
+    } else if (estado) {
       const estados = estado.split(',').map(e => e.trim()).filter(Boolean);
       const placeholders = estados.map((_, i) => `@${params.length + i}`);
       params.push(...estados);
@@ -304,7 +354,7 @@ export class VentasService {
     }
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-    const pending = estado === 'P';
+    const pending = estado === 'P' || pendientes;
 
     params.push(skip, limit);
     const skipIdx = params.length - 2;
@@ -379,6 +429,14 @@ export class VentasService {
     // Ventas cobradas por QR: nombre de la cuenta (Confirmar venta las pinta de amarillo)
     const cuentas = await this.pagosQr.cuentasPorDocumento('VENTA', ventas.map((v: any) => String(v.codVenta).trim()));
     for (const v of ventas) v.pagoQr = cuentas.get(String(v.codVenta).trim()) ?? null;
+
+    // Revisión: quién firmó (vacío si todavía no) y si está pendiente
+    const revs = await this.revisiones.porVentas(ventas.map((v: any) => String(v.codVenta).trim()));
+    for (const v of ventas) {
+      const r = revs.get(String(v.codVenta).trim());
+      v.revisor = r?.revisor ?? null;
+      v.revisionPendiente = r?.pendiente ?? false;
+    }
 
     return {
       data: ventas,
@@ -477,11 +535,18 @@ export class VentasService {
     }
     const cuentas = await this.pagosQr.cuentasPorDocumento('VENTA', [cod_venta]);
     const revisadoPor = await this.revisorDeVenta(cod_venta);
-    return { ...venta[0], items, devoluciones, pagoQr: cuentas.get(cod_venta) ?? null, revisadoPor };
+    const rev = await this.revisiones.estado(cod_venta);
+    return {
+      ...venta[0], items, devoluciones, pagoQr: cuentas.get(cod_venta) ?? null, revisadoPor,
+      revisionPendiente: rev?.estado === 'P',
+    };
   }
 
   /** Nombre del revisor, leído de la descripción de auditoría de la venta. */
   private async revisorDeVenta(cod_venta: string): Promise<string | null> {
+    // Preventas con revisión pendiente / firmada (bloque 19)
+    const rev = await this.revisiones.estado(cod_venta);
+    if (rev) return rev.estado === 'R' ? rev.revisor ?? 'Revisor' : null;
     if (!(await this.auditoria.tablaDisponible())) return null;
     const r: { d: string }[] = await this.dataSource.query(`
       SELECT TOP 1 DESCRIPCION as d FROM SISTEMA_AUDITORIA
@@ -501,7 +566,10 @@ export class VentasService {
   // cajero la confirme. No hay tabla: queda en la descripción de auditoría de
   // la venta ("-revisado por: …"). El vendedor no puede revisar su propia venta.
   // ─────────────────────────────────────────
-  async revisar(cod_venta: string, dto: RevisarVentaDto, cod_emp: string, cod_usu: string) {
+  async revisar(
+    cod_venta: string, dto: RevisarVentaDto, cod_emp: string, cod_usu: string,
+    origen: OrigenRevision = 'PREVENTA',
+  ) {
     const filas: { codUsu: string; estado: string; codEmp: string }[] = await this.dataSource.query(`
       SELECT v.COD_USU as codUsu, v.ESTADO as estado, ue.COD_EMP as codEmp
       FROM VENTA v
@@ -523,6 +591,39 @@ export class VentasService {
       dto.cod_usu_revisor, dto.password_revisor, cod_emp, this.usuarios.rolRevisor,
     );
     const nombre = revisor.nombreCompleto || revisor.alias;
+
+    // Preventa con revisión pendiente: se cierra y recién se sube su registro a Auditoría
+    const rev = await this.revisiones.estado(cod_venta);
+    if (rev) {
+      if (rev.estado !== 'P') throw new BadRequestException('Esta venta ya fue revisada.');
+      const qr = this.dataSource.createQueryRunner();
+      await qr.connect();
+      await qr.startTransaction();
+      try {
+        const registro = await this.revisiones.cerrar(qr, cod_venta, 'R', { cod_usu: revisor.cod_usu, origen });
+        if (!registro) throw new BadRequestException('Esta venta ya fue revisada.');
+        const despues = (registro.despues && typeof registro.despues === 'object' ? registro.despues : {}) as Record<string, unknown>;
+        await this.auditoria.registrar({
+          ...registro,
+          descripcion: `${registro.descripcion} ${MARCA_REVISION} ${nombre}`,
+          despues: {
+            ...despues,
+            revision: {
+              revisor: revisor.cod_usu, nombre,
+              desde: origen === 'REVISIONES' ? 'Revisiones pendientes' : 'PC de la preventa',
+              estadoVenta: venta.estado,
+            },
+          },
+        }, qr);
+        await qr.commitTransaction();
+      } catch (e) {
+        await qr.rollbackTransaction();
+        throw e;
+      } finally {
+        await qr.release();
+      }
+      return { cod_venta, revisor: nombre, message: `Venta revisada por ${nombre}` };
+    }
 
     const resultado = await this.auditoria.completarDescripcion(
       'VENTA', cod_venta, ACCIONES_ALTA_VENTA, ` ${MARCA_REVISION} ${nombre}`, MARCA_REVISION,
@@ -691,6 +792,16 @@ export class VentasService {
       // Las ventas no se enlazan con las salidas de almacén: lo anulado queda
       // en MOTOR ZONE. Si el vendedor lo regresa al almacén, el encargado
       // registra la devolución de esa salida (con doble firma).
+
+      // Si esperaba revisión: sale de Revisiones pendientes (el vendedor queda libre)
+      // y se sube el registro de la preventa que estaba en espera
+      const registroPreventa = await this.revisiones.cerrar(queryRunner, cod_venta, 'X');
+      if (registroPreventa) {
+        await this.auditoria.registrar({
+          ...registroPreventa,
+          descripcion: `${registroPreventa.descripcion} (anulada antes de la revisión)`,
+        }, queryRunner);
+      }
 
       await this.auditoria.registrar({
         cod_usu, modulo: 'VENTA', accion: 'ANULAR', documento: cod_venta,
