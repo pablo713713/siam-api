@@ -19,13 +19,13 @@ import { APP_GUARD } from '@nestjs/core';
 import { JwtAuthGuard } from './modules/auth/guards/jwt-auth.guard';
 import { RolesGuard } from './modules/auth/guards/roles.guard';
 
-
 import { Cliente } from './modules/clientes/entities/cliente.entity';
 import { Usuario } from './modules/auth/entities/usuario.entity';
 import { DevolucionesModule } from './modules/devoluciones/devoluciones.module';
 import { CreditosModule } from './modules/creditos/creditos.module';
 import { AuditoriaModule } from './modules/auditoria/auditoria.module';
 import { PagosQrModule } from './modules/pagos-qr/pagos-qr.module';
+import { ReporteExistenciasModule } from './modules/reporte-existencias/reporte-existencias.module';
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
@@ -52,7 +52,15 @@ import { PagosQrModule } from './modules/pagos-qr/pagos-qr.module';
             rejectUnauthorized: false,
           },
         },
-        entities: [SistemaRol, SistemaUsuarioRol, ClienteExtension, Usuario, Cliente, SistemaUsuarioAlmacen, Producto],
+        entities: [
+          SistemaRol,
+          SistemaUsuarioRol,
+          ClienteExtension,
+          Usuario,
+          Cliente,
+          SistemaUsuarioAlmacen,
+          Producto,
+        ],
         migrations: [__dirname + '/migrations/*{.ts,.js}'],
         synchronize: false,
         logging: false,
@@ -70,7 +78,7 @@ import { PagosQrModule } from './modules/pagos-qr/pagos-qr.module';
     DevolucionesModule,
     CreditosModule,
     PagosQrModule,
-
+    ReporteExistenciasModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },
