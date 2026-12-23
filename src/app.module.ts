@@ -26,6 +26,7 @@ import { CreditosModule } from './modules/creditos/creditos.module';
 import { AuditoriaModule } from './modules/auditoria/auditoria.module';
 import { PagosQrModule } from './modules/pagos-qr/pagos-qr.module';
 import { ReporteExistenciasModule } from './modules/reporte-existencias/reporte-existencias.module';
+import { PerfilModule } from './modules/perfil/perfil.module';
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
@@ -79,6 +80,7 @@ import { ReporteExistenciasModule } from './modules/reporte-existencias/reporte-
     CreditosModule,
     PagosQrModule,
     ReporteExistenciasModule,
+    PerfilModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },

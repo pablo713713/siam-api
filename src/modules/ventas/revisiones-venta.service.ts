@@ -1,4 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { EntradaAuditoria } from '../auditoria/auditoria.service';
 
@@ -188,7 +192,14 @@ export class RevisionesVentaService {
 
   /** Todas las preventas de la empresa que esperan revisión (de todos los vendedores). */
   async listarPendientes(cod_emp: string): Promise<RevisionPendiente[]> {
-    if (!(await this.disponible())) return [];
+    // Sin la tabla, las preventas no entran a Revisiones pendientes: se avisa en vez
+    // de mostrar una lista vacía que parece correcta
+    if (!(await this.disponible())) {
+      throw new ServiceUnavailableException(
+        'Falta ejecutar el bloque 19 de sql/siam_scripts.sql (tabla SISTEMA_VENTA_REVISION). ' +
+          'Hasta entonces las preventas no pasan por Revisiones pendientes.',
+      );
+    }
     const filas: RevisionPendiente[] = await this.dataSource.query(
       `
       SELECT
