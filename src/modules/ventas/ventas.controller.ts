@@ -42,6 +42,7 @@ export class VentasController {
     @Query('page') page: number,
     @Query('limit') limit: number,
     @Query('estado') estado: string,
+    @Query('pendientes') pendientes: string,
     @CodEmp() cod_emp: string,
   ) {
     return this.ventasService.findAll(
@@ -50,7 +51,34 @@ export class VentasController {
       limit ? Number(limit) : 20,
       estado,
       cod_emp,
+      pendientes === '1' || pendientes === 'true',
     );
+  }
+
+  // Revisiones pendientes: todas las preventas de la empresa que esperan la firma de un revisor
+  @Roles('Revisor', 'Administrador')
+  @Get('revisiones/pendientes')
+  revisionesPendientes(@CodEmp() cod_emp: string) {
+    return this.ventasService.revisionesPendientes(cod_emp);
+  }
+
+  // Preventa del vendedor que espera revisión (bloquea registrar otra)
+  @Roles('Vendedor', 'Administrador')
+  @Get('revisiones/mia')
+  async miRevisionPendiente(@CurrentUser('cod_usu') cod_usu: string) {
+    return { pendiente: await this.ventasService.revisionPendienteDe(cod_usu) };
+  }
+
+  // Firma desde la pantalla Revisiones pendientes (cualquier PC o tablet)
+  @Roles('Revisor', 'Administrador')
+  @Post('revisiones/:cod_venta/firmar')
+  firmarDesdeRevisiones(
+    @Param('cod_venta') cod_venta: string,
+    @Body() dto: RevisarVentaDto,
+    @CodEmp() cod_emp: string,
+    @CurrentUser('cod_usu') cod_usu: string,
+  ) {
+    return this.ventasService.revisar(cod_venta, dto, cod_emp, cod_usu, 'REVISIONES');
   }
 
   @Get('tipo-cambio/vigente')

@@ -41,6 +41,7 @@
     16. Rol "Registro de Productos" (pantalla para registrar productos nuevos)
     17. Rol "Créditos" (área de créditos, separada de Vendedor)
     18. Reportes de existencias: rol "Reportes" y reportes guardados
+    19. Revisiones pendientes de las preventas
    ============================================================================= */
 
 /* =============================================================================
@@ -783,5 +784,44 @@ BEGIN
         CONSTRAINT FK_SRMA_REPORTE FOREIGN KEY (ID_REPORTE)
             REFERENCES dbo.SISTEMA_REPORTE (ID_REPORTE) ON DELETE CASCADE
     );
+END
+GO
+
+/* =============================================================================
+   19. Revisiones pendientes de las preventas
+   Cada preventa queda aquí hasta que un Revisor la firma, desde la PC del
+   vendedor o desde la pantalla "Revisiones pendientes". Mientras tanto:
+     - la caja puede confirmarla igual (sigue en Confirmar venta marcada
+       "Confirmada · falta revisión" hasta la firma);
+     - el vendedor no puede registrar otra preventa;
+     - el registro de la preventa en Auditoría espera en DATOS_AUDITORIA y se
+       sube recién al firmarse (o al anularse la venta).
+   ESTADO: P = pendiente, R = revisada, X = la venta se anuló sin revisión.
+   Las ventas anteriores a este bloque no entran: la tabla empieza vacía.
+   ============================================================================= */
+
+IF OBJECT_ID('dbo.SISTEMA_VENTA_REVISION', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.SISTEMA_VENTA_REVISION (
+        COD_VENTA         VARCHAR(18)    NOT NULL,
+        COD_EMP           VARCHAR(3)     NOT NULL,
+        COD_USU_VENDEDOR  VARCHAR(7)     NOT NULL,
+        ESTADO            CHAR(1)        NOT NULL
+            CONSTRAINT DF_SVR_ESTADO DEFAULT ('P'),
+        CREADO            DATETIME2(0)   NOT NULL
+            CONSTRAINT DF_SVR_CREADO DEFAULT (DATEADD(HOUR, -4, SYSUTCDATETIME())),
+        COD_USU_REVISOR   VARCHAR(7)     NULL,
+        REVISADO          DATETIME2(0)   NULL,
+        ORIGEN            VARCHAR(12)    NULL,           -- PREVENTA (PC del vendedor) | REVISIONES (pantalla)
+        DATOS_AUDITORIA   NVARCHAR(MAX)  NULL,           -- registro de la preventa, se sube al firmar
+
+        CONSTRAINT PK_SISTEMA_VENTA_REVISION PRIMARY KEY (COD_VENTA),
+        CONSTRAINT CK_SVR_ESTADO CHECK (ESTADO IN ('P', 'R', 'X')),
+        CONSTRAINT FK_SVR_VENDEDOR FOREIGN KEY (COD_USU_VENDEDOR) REFERENCES dbo.USUARIO (COD_USU),
+        CONSTRAINT FK_SVR_REVISOR  FOREIGN KEY (COD_USU_REVISOR)  REFERENCES dbo.USUARIO (COD_USU)
+    );
+
+    CREATE INDEX IX_SVR_PENDIENTES ON dbo.SISTEMA_VENTA_REVISION (COD_EMP, ESTADO, CREADO);
+    CREATE INDEX IX_SVR_VENDEDOR   ON dbo.SISTEMA_VENTA_REVISION (COD_USU_VENDEDOR, ESTADO);
 END
 GO
