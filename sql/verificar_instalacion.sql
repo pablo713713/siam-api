@@ -27,6 +27,12 @@ FROM (VALUES
     ('SISTEMA_REPORTE'), ('SISTEMA_REPORTE_MOD_AUTO'), ('SISTEMA_VENTA_REVISION')
 ) AS t (nombre);
 
+-- 1b. Período de la clasificación en los reportes guardados (bloque 20)
+INSERT INTO @r (chequeo, estado, detalle)
+SELECT 'Columnas del período en SISTEMA_REPORTE',
+       CASE WHEN COL_LENGTH('dbo.SISTEMA_REPORTE', 'CLASIF_DESDE') IS NULL THEN 'FALTA' ELSE 'OK' END,
+       CASE WHEN COL_LENGTH('dbo.SISTEMA_REPORTE', 'CLASIF_DESDE') IS NULL THEN 'Ejecutar el bloque 20 de sql/siam_scripts.sql' ELSE '' END;
+
 -- 2. Roles
 IF OBJECT_ID('dbo.SISTEMA_ROLES', 'U') IS NOT NULL
     INSERT INTO @r (chequeo, estado, detalle)

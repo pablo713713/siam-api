@@ -6,9 +6,11 @@ import {
 import { DataSource } from 'typeorm';
 import { patronLike } from '../productos/productos.service';
 import {
+  ClasificacionDto,
   GenerarReporteDto,
   GuardarReporteDto,
 } from './dto/reporte-existencias.dto';
+import { COD_SUC_PRINCIPAL } from '../almacenes/almacenes.constants';
 
 /** Productos que entran como máximo en un reporte. */
 export const MAX_FILAS_REPORTE = 5000;
@@ -77,6 +79,42 @@ export function condicionesFiltro(
 }
 
 const redondear = (n: number) => Math.round(n * 100) / 100;
+
+/** Días máximos del período de la clasificación (unos 10 años). */
+const MAX_DIAS_PERIODO = 3660;
+
+const aFecha = (iso: string) => {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d));
+};
+
+/**
+ * Meses del período [desde, hasta] (ambos días incluidos): meses enteros de
+ * calendario más la fracción de días (÷ 30,4375). Del 30/06 al 29/12 son 6,00.
+ */
+export function mesesEntre(desde: string, hasta: string): number {
+  const ini = aFecha(desde);
+  const fin = aFecha(hasta);
+  fin.setUTCDate(fin.getUTCDate() + 1); // fin exclusivo
+  let enteros =
+    (fin.getUTCFullYear() - ini.getUTCFullYear()) * 12 +
+    (fin.getUTCMonth() - ini.getUTCMonth());
+  const sumar = (n: number) => {
+    const d = new Date(ini);
+    d.setUTCMonth(d.getUTCMonth() + n);
+    return d;
+  };
+  while (enteros > 0 && sumar(enteros) > fin) enteros -= 1;
+  const resto = (fin.getTime() - sumar(enteros).getTime()) / 86_400_000;
+  return redondear(enteros + resto / 30.4375);
+}
+
+export interface VentasPeriodo {
+  /** Unidades vendidas en MOTOR ZONE en el período, menos las devueltas. */
+  ventas: number;
+  /** Última venta del período (null si no hubo). */
+  ultimaVenta: string | null;
+}
 
 @Injectable()
 export class ReporteExistenciasService {
@@ -214,6 +252,149 @@ export class ReporteExistenciasService {
     return Number.isFinite(tc) && tc > 0 ? tc : null;
   }
 
+  /**
+   * Reporte 3 (clasificación): por cada producto del reporte, las unidades
+   * vendidas en MOTOR ZONE (único almacén que vende) en el período, menos las
+   * devueltas, y la fecha de la última venta del período.
+   *  - Suman: ventas al contado (preventa P, confirmada C y antiguas D; no las
+   *    anuladas), créditos de MOTOR ZONE y lo que el cliente se lleva en un
+   *    cambio de producto.
+   *  - Restan: devoluciones de contado y de crédito, por la fecha de la devolución.
+   * Son los mismos movimientos que muestra el kardex de MOTOR ZONE.
+   */
+  async clasificacion(cod_emp: string, dto: ClasificacionDto) {
+    if (dto.desde > dto.hasta) {
+      throw new BadRequestException(
+        'La fecha de inicio no puede ser posterior a la de fin.',
+      );
+    }
+    const dias =
+      (aFecha(dto.hasta).getTime() - aFecha(dto.desde).getTime()) / 86_400_000 +
+      1;
+    if (dias > MAX_DIAS_PERIODO) {
+      throw new BadRequestException('El período puede ser de hasta 10 años.');
+    }
+
+    const filtro = condicionesFiltro(dto, 1);
+    if (!filtro.sql.length) {
+      throw new BadRequestException(
+        'Escriba un código de fábrica o una descripción para buscar.',
+      );
+    }
+    const where = [`p.COD_EMP = @0`, `p.ESTADO = 'A'`, ...filtro.sql].join(
+      ' AND ',
+    );
+    const pDesde = 1 + filtro.params.length;
+    const pHasta = pDesde + 1;
+    // CAST AS DATE: 'AAAA-MM-DD' se lee igual con cualquier idioma del login (DATETIME no)
+    const rango = (col: string) =>
+      `${col} >= CAST(@${pDesde} AS DATE) AND ${col} < DATEADD(DAY, 1, CAST(@${pHasta} AS DATE))`;
+    const mz = `'${COD_SUC_PRINCIPAL}'`;
+
+    const ok: { ok: number | null }[] = await this.dataSource.query(
+      `SELECT OBJECT_ID('dbo.SISTEMA_DEVOLUCION_REGISTRO', 'U') as ok`,
+    );
+    const conRegistro = ok[0]?.ok != null;
+    const regContado = conRegistro
+      ? `- ISNULL((SELECT SUM(r.CANTIDAD) FROM SISTEMA_DEVOLUCION_REGISTRO r
+                   WHERE r.TIPO_DOC = 'VENTA' AND r.COD_DOC = dd.COD_VENTA
+                     AND r.ID_FAB = dd.ID_FAB AND r.MOVIMIENTO = 'DEVUELVE'), 0)`
+      : '';
+    const regCredito = conRegistro
+      ? `AND NOT EXISTS (SELECT 1 FROM SISTEMA_DEVOLUCION_REGISTRO r
+                       WHERE r.TIPO_DOC = 'CREDITO' AND r.COD_DEVC = ddc.COD_DEVC)`
+      : '';
+    const conRegistroSql = conRegistro
+      ? `
+        UNION ALL
+        -- Cambio de producto en un crédito: lo que se lleva se agrega a DET_CREDITO
+        -- (con la fecha del crédito); se cuenta en la fecha del cambio
+        SELECT r.ID_FAB, -r.CANTIDAD, cr.FEC_INICIO, 0
+        FROM SISTEMA_DEVOLUCION_REGISTRO r
+        INNER JOIN CREDITO cr ON cr.COD_CRE = r.COD_DOC
+        WHERE r.TIPO_DOC = 'CREDITO' AND r.MOVIMIENTO = 'LLEVA'
+          AND ISNULL(cr.COD_SUC, ${mz}) = ${mz} AND ${rango('cr.FEC_INICIO')}
+          AND r.ID_FAB IN (SELECT ID_FAB FROM prods)
+        UNION ALL
+        SELECT r.ID_FAB, r.CANTIDAD, CAST(r.FECHA_HORA AS DATETIME), 1
+        FROM SISTEMA_DEVOLUCION_REGISTRO r
+        INNER JOIN CREDITO cr ON cr.COD_CRE = r.COD_DOC
+        WHERE r.TIPO_DOC = 'CREDITO' AND r.MOVIMIENTO = 'LLEVA'
+          AND ISNULL(cr.COD_SUC, ${mz}) = ${mz} AND ${rango('r.FECHA_HORA')}
+          AND r.ID_FAB IN (SELECT ID_FAB FROM prods)
+        UNION ALL
+        -- Devoluciones firmadas (contado y crédito), por la fecha de la devolución
+        SELECT r.ID_FAB, -r.CANTIDAD, CAST(r.FECHA_HORA AS DATETIME), 0
+        FROM SISTEMA_DEVOLUCION_REGISTRO r
+        WHERE r.MOVIMIENTO = 'DEVUELVE' AND ${rango('r.FECHA_HORA')}
+          AND r.ID_FAB IN (SELECT ID_FAB FROM prods)`
+      : '';
+
+    const filas: {
+      idFab: number;
+      ventas: number | null;
+      ultimaVenta: string | null;
+    }[] = await this.dataSource.query(
+      `
+      WITH prods AS (
+        SELECT pp.ID_FAB
+        FROM PROV_PRO pp
+        INNER JOIN PRODUCTO p ON p.ID_PRO = pp.ID_PRO
+        WHERE ${where}
+      ),
+      mov (idFab, cantidad, fecha, esVenta) AS (
+        -- Ventas al contado (siempre salen de MOTOR ZONE)
+        SELECT dv.ID_FAB, dv.CANTIDAD, v.FECHA, 1
+        FROM DET_VENTA dv
+        INNER JOIN VENTA v ON v.COD_VENTA = dv.COD_VENTA
+        WHERE v.ESTADO IN ('P', 'C', 'D') AND ${rango('v.FECHA')}
+          AND dv.ID_FAB IN (SELECT ID_FAB FROM prods)
+        UNION ALL
+        -- Créditos de MOTOR ZONE
+        SELECT dc.ID_FAB, dc.CANTIDAD, cr.FEC_INICIO, 1
+        FROM DET_CREDITO dc
+        INNER JOIN CREDITO cr ON cr.COD_CRE = dc.COD_CRE
+        WHERE ISNULL(cr.COD_SUC, ${mz}) = ${mz} AND ${rango('cr.FEC_INICIO')}
+          AND dc.ID_FAB IN (SELECT ID_FAB FROM prods)
+        UNION ALL
+        -- Devoluciones de contado del sistema anterior (sin registro firmado)
+        SELECT dd.ID_FAB, -(dd.CANTIDAD ${regContado}), d.FECHA, 0
+        FROM DET_DEVOLUCION dd
+        INNER JOIN DEVOLUCION d ON d.COD_VENTA = dd.COD_VENTA
+        WHERE ${rango('d.FECHA')} AND dd.CANTIDAD ${regContado} > 0
+          AND dd.ID_FAB IN (SELECT ID_FAB FROM prods)
+        UNION ALL
+        -- Devoluciones de crédito sin registro firmado
+        SELECT ddc.ID_FAB, -ddc.CANTIDAD, dvc.FECHA, 0
+        FROM DET_DEVOLUCION_CREDITO ddc
+        INNER JOIN DEVOLUCION_CREDITO dvc ON dvc.COD_DEVC = ddc.COD_DEVC
+        WHERE ${rango('dvc.FECHA')} ${regCredito}
+          AND ddc.ID_FAB IN (SELECT ID_FAB FROM prods)
+        ${conRegistroSql}
+      )
+      SELECT idFab, SUM(cantidad) as ventas,
+             MAX(CASE WHEN esVenta = 1 THEN fecha END) as ultimaVenta
+      FROM mov
+      GROUP BY idFab
+    `,
+      [cod_emp, ...filtro.params, dto.desde, dto.hasta],
+    );
+
+    const porProducto: Record<number, VentasPeriodo> = {};
+    for (const f of filas) {
+      porProducto[Number(f.idFab)] = {
+        ventas: Number(f.ventas) || 0,
+        ultimaVenta: f.ultimaVenta ?? null,
+      };
+    }
+    return {
+      desde: dto.desde,
+      hasta: dto.hasta,
+      meses: mesesEntre(dto.desde, dto.hasta),
+      ventas: porProducto,
+    };
+  }
+
   // ── Reportes guardados ─────────────────────────────────────────────────────
 
   async listarGuardados(cod_emp: string) {
@@ -267,6 +448,8 @@ export class ReporteExistenciasService {
       codFab: r.codFab,
       descripcion: r.descripcion,
       almacenesElegidos: almacenes,
+      clasifDesde: r.clasifDesde,
+      clasifHasta: r.clasifHasta,
       modAuto: Object.fromEntries(mod.map((m) => [Number(m.idFab), m.modAuto])),
       ...reporte,
     };
@@ -348,6 +531,18 @@ export class ReporteExistenciasService {
         );
       }
 
+      // Período de la clasificación (reporte 3), si se usó y existe la columna
+      if (await this.conPeriodo()) {
+        const desde =
+          dto.clasif_desde && dto.clasif_hasta ? dto.clasif_desde : null;
+        const hasta = desde ? dto.clasif_hasta : null;
+        await qr.query(
+          `UPDATE SISTEMA_REPORTE SET CLASIF_DESDE = CAST(@1 AS DATE), CLASIF_HASTA = CAST(@2 AS DATE)
+           WHERE ID_REPORTE = @0`,
+          [idFinal, desde, hasta],
+        );
+      }
+
       await qr.commitTransaction();
       return { id: idFinal, nombre, conModAuto: mod.size };
     } catch (e) {
@@ -367,15 +562,33 @@ export class ReporteExistenciasService {
     return { id };
   }
 
+  private conPeriodoLista: boolean | null = null;
+
+  /** ¿Existen las columnas del período de la clasificación (bloque 20)? */
+  private async conPeriodo(): Promise<boolean> {
+    if (this.conPeriodoLista) return true;
+    const r: { ok: number | null }[] = await this.dataSource.query(
+      `SELECT COL_LENGTH('dbo.SISTEMA_REPORTE', 'CLASIF_DESDE') as ok`,
+    );
+    this.conPeriodoLista = r[0]?.ok != null;
+    return this.conPeriodoLista;
+  }
+
   private async cabecera(id: number, cod_emp: string) {
+    const periodo = (await this.conPeriodo())
+      ? `CONVERT(VARCHAR(10), CLASIF_DESDE, 23) as clasifDesde, CONVERT(VARCHAR(10), CLASIF_HASTA, 23) as clasifHasta`
+      : `CAST(NULL AS VARCHAR(10)) as clasifDesde, CAST(NULL AS VARCHAR(10)) as clasifHasta`;
     const r: {
       nombre: string;
       codFab: string | null;
       descripcion: string | null;
       almacenes: string;
+      clasifDesde: string | null;
+      clasifHasta: string | null;
     }[] = await this.dataSource.query(
       `
-        SELECT NOMBRE as nombre, FILTRO_COD_FAB as codFab, FILTRO_DESC as descripcion, ALMACENES as almacenes
+        SELECT NOMBRE as nombre, FILTRO_COD_FAB as codFab, FILTRO_DESC as descripcion, ALMACENES as almacenes,
+               ${periodo}
         FROM SISTEMA_REPORTE WHERE ID_REPORTE = @0 AND COD_EMP = @1
       `,
       [id, cod_emp],

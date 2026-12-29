@@ -42,6 +42,7 @@
     17. Rol "Créditos" (área de créditos, separada de Vendedor)
     18. Reportes de existencias: rol "Reportes" y reportes guardados
     19. Revisiones pendientes de las preventas
+    20. Reporte de clasificación: período guardado en los reportes
    ============================================================================= */
 
 /* =============================================================================
@@ -824,4 +825,18 @@ BEGIN
     CREATE INDEX IX_SVR_PENDIENTES ON dbo.SISTEMA_VENTA_REVISION (COD_EMP, ESTADO, CREADO);
     CREATE INDEX IX_SVR_VENDEDOR   ON dbo.SISTEMA_VENTA_REVISION (COD_USU_VENDEDOR, ESTADO);
 END
+GO
+
+/* =============================================================================
+   20. Reporte de clasificación (reporte 3)
+   Los reportes guardados también recuerdan el período (inicio y fin) con el que
+   se calcularon las ventas de MOTOR ZONE. Las ventas no se guardan: se vuelven
+   a calcular al abrir el reporte.
+   ============================================================================= */
+
+IF COL_LENGTH('dbo.SISTEMA_REPORTE', 'CLASIF_DESDE') IS NULL
+    ALTER TABLE dbo.SISTEMA_REPORTE ADD CLASIF_DESDE DATE NULL;
+GO
+IF COL_LENGTH('dbo.SISTEMA_REPORTE', 'CLASIF_HASTA') IS NULL
+    ALTER TABLE dbo.SISTEMA_REPORTE ADD CLASIF_HASTA DATE NULL;
 GO

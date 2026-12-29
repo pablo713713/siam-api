@@ -14,6 +14,7 @@ import { CurrentUser } from 'src/modules/auth/decorators/current-user.decorator'
 import { ROL_REPORTES } from '../roles/roles-sistema';
 import { ReporteExistenciasService } from './reporte-existencias.service';
 import {
+  ClasificacionDto,
   GenerarReporteDto,
   GuardarReporteDto,
 } from './dto/reporte-existencias.dto';
@@ -33,6 +34,12 @@ export class ReporteExistenciasController {
   @Post('generar')
   generar(@Body() dto: GenerarReporteDto, @CodEmp() cod_emp: string) {
     return this.service.generar(cod_emp, dto);
+  }
+
+  // Reporte 3 (clasificación): ventas de MOTOR ZONE en el período por producto
+  @Post('clasificacion')
+  clasificacion(@Body() dto: ClasificacionDto, @CodEmp() cod_emp: string) {
+    return this.service.clasificacion(cod_emp, dto);
   }
 
   @Get('guardados')

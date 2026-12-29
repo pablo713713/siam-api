@@ -7,6 +7,7 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  Matches,
   Length,
   MaxLength,
   ValidateNested,
@@ -42,8 +43,28 @@ export class ModAutoDto {
   mod_auto: string;
 }
 
+const FECHA = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Reporte 3 (clasificación): ventas de MOTOR ZONE en un período. */
+export class ClasificacionDto extends GenerarReporteDto {
+  @Matches(FECHA, { message: 'Fecha de inicio no válida' })
+  desde: string;
+
+  @Matches(FECHA, { message: 'Fecha de fin no válida' })
+  hasta: string;
+}
+
 /** Reporte guardado: filtros, almacenes y el MOD AUTO de cada producto. */
 export class GuardarReporteDto extends GenerarReporteDto {
+  // Período de la clasificación (reporte 3), si se usó
+  @IsOptional()
+  @Matches(FECHA, { message: 'Fecha de inicio no válida' })
+  clasif_desde?: string;
+
+  @IsOptional()
+  @Matches(FECHA, { message: 'Fecha de fin no válida' })
+  clasif_hasta?: string;
+
   @IsString()
   @IsNotEmpty({ message: 'Ponga un nombre al reporte' })
   @MaxLength(100)
