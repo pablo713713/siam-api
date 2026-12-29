@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import {
   condicionesFiltro,
+  mesesEntre,
   ReporteExistenciasService,
 } from './reporte-existencias.service';
 
@@ -157,5 +158,83 @@ describe('ReporteExistenciasService.guardar', () => {
     expect(inserts).toHaveLength(3); // 500 + 500 + 199
     expect(inserts[0].params.slice(0, 3)).toEqual([7, 1, 'TOY. MITSUB.']);
     expect(qr.commitTransaction).toHaveBeenCalled();
+  });
+});
+
+describe('mesesEntre', () => {
+  it('meses de calendario del período (inicio y fin incluidos)', () => {
+    expect(mesesEntre('2026-06-30', '2026-12-29')).toBe(6);
+    expect(mesesEntre('2026-01-01', '2026-12-31')).toBe(12);
+    expect(mesesEntre('2026-12-01', '2026-12-15')).toBe(0.49);
+  });
+});
+
+describe('ReporteExistenciasService.clasificacion', () => {
+  function armar(conRegistro = true) {
+    const llamadas: { sql: string; params: unknown[] }[] = [];
+    const dataSource = {
+      query: jest.fn((sql: string, params: unknown[] = []) => {
+        llamadas.push({ sql, params });
+        if (sql.includes('OBJECT_ID'))
+          return Promise.resolve([{ ok: conRegistro ? 1 : null }]);
+        return Promise.resolve([
+          { idFab: 1, ventas: 166, ultimaVenta: '2026-12-20T10:00:00' },
+          { idFab: 2, ventas: -2, ultimaVenta: null },
+        ]);
+      }),
+    };
+    return {
+      service: new ReporteExistenciasService(dataSource as never),
+      llamadas,
+    };
+  }
+
+  const dto = {
+    cod_fab: 'taiho',
+    descripcion: 'cojinete',
+    almacenes: ['00011'],
+    desde: '2026-06-30',
+    hasta: '2026-12-29',
+  };
+
+  it('suma ventas, créditos y cambios de MOTOR ZONE y resta devoluciones del período', async () => {
+    const { service, llamadas } = armar();
+    const r = await service.clasificacion('001', dto);
+    expect(r.meses).toBe(6);
+    expect(r.ventas[1]).toEqual({
+      ventas: 166,
+      ultimaVenta: '2026-12-20T10:00:00',
+    });
+    const q = llamadas.find((l) => l.sql.includes('WITH prods'))!;
+    expect(q.params).toEqual([
+      '001',
+      '%taiho%',
+      '%cojinete%',
+      '2026-06-30',
+      '2026-12-29',
+    ]);
+    expect(q.sql).toContain("v.ESTADO IN ('P', 'C', 'D')");
+    expect(q.sql).toContain("ISNULL(cr.COD_SUC, '00011') = '00011'");
+    expect(q.sql).toContain('FROM DET_DEVOLUCION dd');
+    expect(q.sql).toContain('FROM DET_DEVOLUCION_CREDITO ddc');
+    expect(q.sql).toContain("r.MOVIMIENTO = 'DEVUELVE'");
+    expect(q.sql).toContain("r.MOVIMIENTO = 'LLEVA'");
+    expect(q.sql).toContain(
+      'v.FECHA >= CAST(@3 AS DATE) AND v.FECHA < DATEADD(DAY, 1, CAST(@4 AS DATE))',
+    );
+  });
+
+  it('sin el registro de devoluciones usa solo las tablas del sistema anterior', async () => {
+    const { service, llamadas } = armar(false);
+    await service.clasificacion('001', dto);
+    const q = llamadas.find((l) => l.sql.includes('WITH prods'))!;
+    expect(q.sql).not.toContain('SISTEMA_DEVOLUCION_REGISTRO');
+  });
+
+  it('rechaza un período al revés', async () => {
+    const { service } = armar();
+    await expect(
+      service.clasificacion('001', { ...dto, desde: '2026-12-30' }),
+    ).rejects.toThrow('posterior');
   });
 });
