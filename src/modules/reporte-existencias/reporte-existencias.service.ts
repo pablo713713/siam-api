@@ -11,6 +11,7 @@ import {
   GuardarReporteDto,
 } from './dto/reporte-existencias.dto';
 import { COD_SUC_PRINCIPAL } from '../almacenes/almacenes.constants';
+import { conAlmacenVenta, sqlAlmacenVenta } from '../ventas/almacen-venta';
 
 /** Productos que entran como máximo en un reporte. */
 export const MAX_FILAS_REPORTE = 5000;
@@ -43,6 +44,8 @@ export interface ReporteGenerado {
   almacenes: AlmacenReporte[];
   filas: FilaReporte[];
   dolarParalelo: number | null;
+  /** Se listaron solo productos con TOTAL > 0. */
+  soloConExistencia: boolean;
   /** true si había más de MAX_FILAS_REPORTE productos y se cortó. */
   truncado: boolean;
 }
@@ -110,7 +113,7 @@ export function mesesEntre(desde: string, hasta: string): number {
 }
 
 export interface VentasPeriodo {
-  /** Unidades vendidas en MOTOR ZONE en el período, menos las devueltas. */
+  /** Unidades vendidas por la sucursal en el período, menos las devueltas. */
   ventas: number;
   /** Última venta del período (null si no hubo). */
   ultimaVenta: string | null;
@@ -168,6 +171,15 @@ export class ReporteExistenciasService {
       ' AND ',
     );
     const params: unknown[] = [cod_emp, ...filtro.params];
+    const desde = params.length;
+    const inAlm = almacenes.map((_, i) => `@${desde + i}`).join(', ');
+    const codAlm = almacenes.map((a) => a.codSuc);
+    // "Solo productos con existencia": TOTAL > 0 en los almacenes elegidos. Va en el
+    // SQL para que el tope de filas cuente solo esos productos.
+    const conExistencia = dto.solo_con_existencia
+      ? `AND (SELECT ISNULL(SUM(sx.CANTIDAD), 0) FROM SUC_PRO_PROV sx
+              WHERE sx.ID_FAB = pp.ID_FAB AND sx.COD_SUC IN (${inAlm})) > 0`
+      : '';
 
     const productos: {
       idFab: number;
@@ -185,10 +197,10 @@ export class ReporteExistenciasService {
         pp.CIFFSus   as ciffSus
       FROM PROV_PRO pp
       INNER JOIN PRODUCTO p ON p.ID_PRO = pp.ID_PRO
-      WHERE ${where}
+      WHERE ${where} ${conExistencia}
       ORDER BY pp.COD_FAB, pp.ID_FAB
     `,
-      params,
+      dto.solo_con_existencia ? [...params, ...codAlm] : params,
     );
     const truncado = productos.length > MAX_FILAS_REPORTE;
     if (truncado) productos.length = MAX_FILAS_REPORTE;
@@ -196,8 +208,6 @@ export class ReporteExistenciasService {
     // Stock de esos productos en los almacenes elegidos
     const stock = new Map<number, Record<string, number>>();
     if (productos.length) {
-      const desde = params.length;
-      const inAlm = almacenes.map((_, i) => `@${desde + i}`).join(', ');
       const filas: { idFab: number; codSuc: string; cantidad: number }[] =
         await this.dataSource.query(
           `
@@ -208,7 +218,7 @@ export class ReporteExistenciasService {
         WHERE ${where} AND sp.COD_SUC IN (${inAlm})
         GROUP BY sp.ID_FAB, sp.COD_SUC
       `,
-          [...params, ...almacenes.map((a) => a.codSuc)],
+          [...params, ...codAlm],
         );
       for (const f of filas) {
         const id = Number(f.idFab);
@@ -222,6 +232,7 @@ export class ReporteExistenciasService {
     return {
       almacenes,
       dolarParalelo: tc,
+      soloConExistencia: !!dto.solo_con_existencia,
       truncado,
       filas: productos.map((p) => {
         const s = stock.get(Number(p.idFab)) ?? {};
@@ -254,13 +265,14 @@ export class ReporteExistenciasService {
 
   /**
    * Reporte 3 (clasificación): por cada producto del reporte, las unidades
-   * vendidas en MOTOR ZONE (único almacén que vende) en el período, menos las
+   * vendidas por una sucursal (por defecto MOTOR ZONE) en el período, menos las
    * devueltas, y la fecha de la última venta del período.
    *  - Suman: ventas al contado (preventa P, confirmada C y antiguas D; no las
-   *    anuladas), créditos de MOTOR ZONE y lo que el cliente se lleva en un
+   *    anuladas) que salieron de la sucursal (ver almacen-venta.ts), créditos
+   *    de la sucursal y lo que el cliente se lleva en un
    *    cambio de producto.
    *  - Restan: devoluciones de contado y de crédito, por la fecha de la devolución.
-   * Son los mismos movimientos que muestra el kardex de MOTOR ZONE.
+   * Son los mismos movimientos que muestra el kardex de esa sucursal.
    */
   async clasificacion(cod_emp: string, dto: ClasificacionDto) {
     if (dto.desde > dto.hasta) {
@@ -286,10 +298,28 @@ export class ReporteExistenciasService {
     );
     const pDesde = 1 + filtro.params.length;
     const pHasta = pDesde + 1;
+    const pSuc = pHasta + 1;
+    // Sucursal cuyas ventas se calculan (por defecto MOTOR ZONE)
+    const codSuc = (dto.cod_suc_ventas || COD_SUC_PRINCIPAL).trim();
+    const sucursal = (await this.almacenes(cod_emp)).find(
+      (a) => a.codSuc === codSuc,
+    );
+    if (!sucursal) {
+      throw new BadRequestException(
+        'La sucursal de ventas no pertenece a su empresa.',
+      );
+    }
+    const suc = `@${pSuc}`;
+    // VENTA tiene las ventas de toda la empresa: solo cuentan las que salieron de esa sucursal
+    const almVenta = sqlAlmacenVenta(
+      'v',
+      await conAlmacenVenta(this.dataSource),
+    );
     // CAST AS DATE: 'AAAA-MM-DD' se lee igual con cualquier idioma del login (DATETIME no)
     const rango = (col: string) =>
       `${col} >= CAST(@${pDesde} AS DATE) AND ${col} < DATEADD(DAY, 1, CAST(@${pHasta} AS DATE))`;
     const mz = `'${COD_SUC_PRINCIPAL}'`;
+    const sucCredito = `ISNULL(cr.COD_SUC, ${mz}) = ${suc}`;
 
     const ok: { ok: number | null }[] = await this.dataSource.query(
       `SELECT OBJECT_ID('dbo.SISTEMA_DEVOLUCION_REGISTRO', 'U') as ok`,
@@ -313,21 +343,26 @@ export class ReporteExistenciasService {
         FROM SISTEMA_DEVOLUCION_REGISTRO r
         INNER JOIN CREDITO cr ON cr.COD_CRE = r.COD_DOC
         WHERE r.TIPO_DOC = 'CREDITO' AND r.MOVIMIENTO = 'LLEVA'
-          AND ISNULL(cr.COD_SUC, ${mz}) = ${mz} AND ${rango('cr.FEC_INICIO')}
+          AND ${sucCredito} AND ${rango('cr.FEC_INICIO')}
           AND r.ID_FAB IN (SELECT ID_FAB FROM prods)
         UNION ALL
         SELECT r.ID_FAB, r.CANTIDAD, CAST(r.FECHA_HORA AS DATETIME), 1
         FROM SISTEMA_DEVOLUCION_REGISTRO r
         INNER JOIN CREDITO cr ON cr.COD_CRE = r.COD_DOC
         WHERE r.TIPO_DOC = 'CREDITO' AND r.MOVIMIENTO = 'LLEVA'
-          AND ISNULL(cr.COD_SUC, ${mz}) = ${mz} AND ${rango('r.FECHA_HORA')}
+          AND ${sucCredito} AND ${rango('r.FECHA_HORA')}
           AND r.ID_FAB IN (SELECT ID_FAB FROM prods)
         UNION ALL
-        -- Devoluciones firmadas (contado y crédito), por la fecha de la devolución
+        -- Devoluciones firmadas (contado y crédito) de ventas de la sucursal,
+        -- por la fecha de la devolución
         SELECT r.ID_FAB, -r.CANTIDAD, CAST(r.FECHA_HORA AS DATETIME), 0
         FROM SISTEMA_DEVOLUCION_REGISTRO r
+        LEFT JOIN VENTA v ON r.TIPO_DOC = 'VENTA' AND v.COD_VENTA = r.COD_DOC
+        LEFT JOIN CREDITO cr ON r.TIPO_DOC = 'CREDITO' AND cr.COD_CRE = r.COD_DOC
         WHERE r.MOVIMIENTO = 'DEVUELVE' AND ${rango('r.FECHA_HORA')}
-          AND r.ID_FAB IN (SELECT ID_FAB FROM prods)`
+          AND r.ID_FAB IN (SELECT ID_FAB FROM prods)
+          AND ((r.TIPO_DOC = 'VENTA' AND ${almVenta} = ${suc})
+            OR (r.TIPO_DOC = 'CREDITO' AND ${sucCredito}))`
       : '';
 
     const filas: {
@@ -343,32 +378,36 @@ export class ReporteExistenciasService {
         WHERE ${where}
       ),
       mov (idFab, cantidad, fecha, esVenta) AS (
-        -- Ventas al contado (siempre salen de MOTOR ZONE)
+        -- Ventas al contado que salieron de la sucursal
         SELECT dv.ID_FAB, dv.CANTIDAD, v.FECHA, 1
         FROM DET_VENTA dv
         INNER JOIN VENTA v ON v.COD_VENTA = dv.COD_VENTA
         WHERE v.ESTADO IN ('P', 'C', 'D') AND ${rango('v.FECHA')}
           AND dv.ID_FAB IN (SELECT ID_FAB FROM prods)
+          AND ${almVenta} = ${suc}
         UNION ALL
-        -- Créditos de MOTOR ZONE
+        -- Créditos de la sucursal
         SELECT dc.ID_FAB, dc.CANTIDAD, cr.FEC_INICIO, 1
         FROM DET_CREDITO dc
         INNER JOIN CREDITO cr ON cr.COD_CRE = dc.COD_CRE
-        WHERE ISNULL(cr.COD_SUC, ${mz}) = ${mz} AND ${rango('cr.FEC_INICIO')}
+        WHERE ${sucCredito} AND ${rango('cr.FEC_INICIO')}
           AND dc.ID_FAB IN (SELECT ID_FAB FROM prods)
         UNION ALL
         -- Devoluciones de contado del sistema anterior (sin registro firmado)
         SELECT dd.ID_FAB, -(dd.CANTIDAD ${regContado}), d.FECHA, 0
         FROM DET_DEVOLUCION dd
         INNER JOIN DEVOLUCION d ON d.COD_VENTA = dd.COD_VENTA
+        INNER JOIN VENTA v ON v.COD_VENTA = d.COD_VENTA
         WHERE ${rango('d.FECHA')} AND dd.CANTIDAD ${regContado} > 0
           AND dd.ID_FAB IN (SELECT ID_FAB FROM prods)
+          AND ${almVenta} = ${suc}
         UNION ALL
         -- Devoluciones de crédito sin registro firmado
         SELECT ddc.ID_FAB, -ddc.CANTIDAD, dvc.FECHA, 0
         FROM DET_DEVOLUCION_CREDITO ddc
         INNER JOIN DEVOLUCION_CREDITO dvc ON dvc.COD_DEVC = ddc.COD_DEVC
-        WHERE ${rango('dvc.FECHA')} ${regCredito}
+        INNER JOIN CREDITO cr ON cr.COD_CRE = dvc.COD_CRE
+        WHERE ${rango('dvc.FECHA')} ${regCredito} AND ${sucCredito}
           AND ddc.ID_FAB IN (SELECT ID_FAB FROM prods)
         ${conRegistroSql}
       )
@@ -377,7 +416,7 @@ export class ReporteExistenciasService {
       FROM mov
       GROUP BY idFab
     `,
-      [cod_emp, ...filtro.params, dto.desde, dto.hasta],
+      [cod_emp, ...filtro.params, dto.desde, dto.hasta, codSuc],
     );
 
     const porProducto: Record<number, VentasPeriodo> = {};
@@ -390,6 +429,8 @@ export class ReporteExistenciasService {
     return {
       desde: dto.desde,
       hasta: dto.hasta,
+      codSuc,
+      nomSuc: sucursal.nombre,
       meses: mesesEntre(dto.desde, dto.hasta),
       ventas: porProducto,
     };
@@ -434,6 +475,7 @@ export class ReporteExistenciasService {
       cod_fab: r.codFab ?? undefined,
       descripcion: r.descripcion ?? undefined,
       almacenes,
+      solo_con_existencia: !!r.soloConExistencia,
     });
     const mod: { idFab: number; modAuto: string }[] =
       await this.dataSource.query(
@@ -450,6 +492,7 @@ export class ReporteExistenciasService {
       almacenesElegidos: almacenes,
       clasifDesde: r.clasifDesde,
       clasifHasta: r.clasifHasta,
+      clasifCodSuc: r.clasifCodSuc,
       modAuto: Object.fromEntries(mod.map((m) => [Number(m.idFab), m.modAuto])),
       ...reporte,
     };
@@ -474,6 +517,11 @@ export class ReporteExistenciasService {
     if (almacenes.some((a) => !validos.has(a))) {
       throw new BadRequestException(
         'Algún almacén elegido no pertenece a su empresa.',
+      );
+    }
+    if (dto.clasif_cod_suc && !validos.has(dto.clasif_cod_suc.trim())) {
+      throw new BadRequestException(
+        'La sucursal de ventas no pertenece a su empresa.',
       );
     }
     if (id != null) await this.cabecera(id, cod_emp);
@@ -543,6 +591,18 @@ export class ReporteExistenciasService {
         );
       }
 
+      // Opciones (bloque 22): solo con existencia y sucursal de ventas de la clasificación
+      if (await this.conOpciones()) {
+        await qr.query(
+          `UPDATE SISTEMA_REPORTE SET SOLO_CON_EXISTENCIA = @1, CLASIF_COD_SUC = @2 WHERE ID_REPORTE = @0`,
+          [
+            idFinal,
+            dto.solo_con_existencia ? 1 : 0,
+            dto.clasif_cod_suc?.trim() || null,
+          ],
+        );
+      }
+
       await qr.commitTransaction();
       return { id: idFinal, nombre, conModAuto: mod.size };
     } catch (e) {
@@ -574,10 +634,25 @@ export class ReporteExistenciasService {
     return this.conPeriodoLista;
   }
 
+  private conOpcionesLista = false;
+
+  /** ¿Existen las columnas de opciones de los reportes (bloque 22)? */
+  private async conOpciones(): Promise<boolean> {
+    if (this.conOpcionesLista) return true;
+    const r: { ok: number | null }[] = await this.dataSource.query(
+      `SELECT COL_LENGTH('dbo.SISTEMA_REPORTE', 'CLASIF_COD_SUC') as ok`,
+    );
+    this.conOpcionesLista = r[0]?.ok != null;
+    return this.conOpcionesLista;
+  }
+
   private async cabecera(id: number, cod_emp: string) {
     const periodo = (await this.conPeriodo())
       ? `CONVERT(VARCHAR(10), CLASIF_DESDE, 23) as clasifDesde, CONVERT(VARCHAR(10), CLASIF_HASTA, 23) as clasifHasta`
       : `CAST(NULL AS VARCHAR(10)) as clasifDesde, CAST(NULL AS VARCHAR(10)) as clasifHasta`;
+    const opciones = (await this.conOpciones())
+      ? `CAST(SOLO_CON_EXISTENCIA AS INT) as soloConExistencia, CLASIF_COD_SUC as clasifCodSuc`
+      : `0 as soloConExistencia, CAST(NULL AS VARCHAR(5)) as clasifCodSuc`;
     const r: {
       nombre: string;
       codFab: string | null;
@@ -585,10 +660,12 @@ export class ReporteExistenciasService {
       almacenes: string;
       clasifDesde: string | null;
       clasifHasta: string | null;
+      soloConExistencia: number;
+      clasifCodSuc: string | null;
     }[] = await this.dataSource.query(
       `
         SELECT NOMBRE as nombre, FILTRO_COD_FAB as codFab, FILTRO_DESC as descripcion, ALMACENES as almacenes,
-               ${periodo}
+               ${periodo}, ${opciones}
         FROM SISTEMA_REPORTE WHERE ID_REPORTE = @0 AND COD_EMP = @1
       `,
       [id, cod_emp],

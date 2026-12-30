@@ -5,6 +5,7 @@ import { Producto } from './entities/producto.entity';
 import { SearchProductoDto } from './dto/search-producto.dto';
 import { HistorialIngresoDto } from './dto/ingreso.dto';
 import { StockSucursalDto } from './dto/stock.dto';
+import { conAlmacenVenta, sqlAlmacenVenta } from '../ventas/almacen-venta';
 import { HistorialSalidaDto } from './dto/salida.dto';
 import { KardexDto } from './dto/kardex.dto';
 import { AdvancedSearchProductoDto } from './dto/advanced-search.dto';
@@ -431,7 +432,21 @@ export class ProductosService {
     throw new NotFoundException(`El producto con ID ${id} no existe.`);
   }
 
+    // Última venta de cada código en cada almacén. VENTA tiene las ventas de toda la
+    // empresa: cada una va al almacén del que salió (ver almacen-venta.ts).
+    const almVenta = sqlAlmacenVenta('v', await conAlmacenVenta(this.dataSource));
     const stock = await this.dataSource.query(`
+      WITH ultimas AS (
+        SELECT x.idFab, x.codSuc, MAX(x.fecha) as fecha
+        FROM (
+          SELECT dv.ID_FAB as idFab, v.FECHA as fecha, ${almVenta} as codSuc
+          FROM DET_VENTA dv
+          INNER JOIN VENTA v ON v.COD_VENTA = dv.COD_VENTA
+          WHERE dv.ID_FAB IN (SELECT ID_FAB FROM PROV_PRO WHERE ID_PRO = @0)
+            AND v.ESTADO IN ('P', 'C', 'D')
+        ) x
+        GROUP BY x.idFab, x.codSuc
+      )
       SELECT
         s.COD_SUC     as codSuc,
         s.NOM_SUC     as nomSuc,
@@ -446,14 +461,8 @@ export class ProductosService {
         ON spp.ID_FAB = pp.ID_FAB
         AND spp.COD_SUC = s.COD_SUC
       LEFT JOIN PROVEEDOR pr ON pr.COD_PROV = pp.COD_PROV
-      OUTER APPLY (
-        SELECT MAX(v.FECHA) as fecha
-        FROM DET_VENTA dv
-        INNER JOIN VENTA v ON v.COD_VENTA = dv.COD_VENTA
-        WHERE dv.ID_FAB = pp.ID_FAB
-          AND s.COD_SUC = '${COD_SUC_PRINCIPAL}'          -- las ventas salen de MOTOR ZONE (BUG-F8.1)
-          AND v.ESTADO IN ('P', 'C', 'D')
-      ) ultimaVenta
+      LEFT JOIN ultimas ultimaVenta
+        ON ultimaVenta.idFab = pp.ID_FAB AND ultimaVenta.codSuc = s.COD_SUC
       WHERE pp.ID_PRO = @0
         AND pp.BAJA = 'N'
         AND s.COD_EMP = @1                 -- todos los almacenes de la empresa
@@ -522,6 +531,9 @@ export class ProductosService {
 
     const params: any[] = [id, codSuc, idFab];
     const sucFiltro = 'AND codSucFiltro = @1';
+    // VENTA tiene las ventas de toda la empresa: cada una (y su devolución legacy)
+    // va al almacén del que salió, no siempre a MOTOR ZONE (ver almacen-venta.ts)
+    const almVenta = sqlAlmacenVenta('v', await conAlmacenVenta(this.dataSource));
     let fechaFiltro = '';
 
     if (fechaDesde) {
@@ -663,8 +675,8 @@ export class ProductosService {
           0                       as entrada,
           dv.CANTIDAD             as salida,
           0                       as existencia,
-          -- BUG-F8.1: las ventas descuentan de MOTOR ZONE, no de la sucursal del usuario
-          '${COD_SUC_PRINCIPAL}'   as codSucFiltro,
+          -- almacén de la venta: el anotado por SIAM o la sucursal del vendedor (legacy)
+          ${almVenta}             as codSucFiltro,
           CAST(NULL AS VARCHAR(50)) as sucursal,  -- no hay otro almacén
           ISNULL(u.NOM_USU + ' ' + u.AP_USU, v.COD_USU) as usuario,
           ISNULL(c.RAZON_SOCIAL, c.NOM_CLI + ' ' + c.APE_CLI) as cliente,
@@ -673,7 +685,6 @@ export class ProductosService {
         INNER JOIN VENTA v ON v.COD_VENTA = dv.COD_VENTA
         INNER JOIN PROV_PRO pp ON pp.ID_FAB = dv.ID_FAB
         INNER JOIN USUARIO u ON u.COD_USU = v.COD_USU
-        LEFT JOIN SUCURSAL s ON s.COD_SUC = '${COD_SUC_PRINCIPAL}'
         LEFT JOIN CLIENTE c ON c.cod_cli = v.COD_CLI
         WHERE dv.ID_FAB IN (SELECT ID_FAB FROM productos_fab)
         -- la preventa (P) ya descuenta stock; la anulada (A) lo devolvió
@@ -721,8 +732,8 @@ export class ProductosService {
           0                       as salida,
           0                       as existencia,
           -- Solo lo que no está en SISTEMA_DEVOLUCION_REGISTRO (devoluciones legacy):
-          -- la BD legacy no guarda el almacén, se asume MOTOR ZONE (destino por defecto)
-          '${COD_SUC_PRINCIPAL}'   as codSucFiltro,
+          -- la BD legacy no guarda el almacén; vuelve al almacén del que salió la venta
+          ${almVenta}             as codSucFiltro,
           CAST(NULL AS VARCHAR(50)) as sucursal,  -- no hay otro almacén
           ISNULL(u.NOM_USU + ' ' + u.AP_USU, d.COD_USU) as usuario,
           NULL                    as cliente,
@@ -732,7 +743,6 @@ export class ProductosService {
         INNER JOIN PROV_PRO pp ON pp.ID_FAB = dd.ID_FAB
         INNER JOIN VENTA v ON v.COD_VENTA = d.COD_VENTA
         LEFT JOIN USUARIO u ON u.COD_USU = d.COD_USU
-        LEFT JOIN SUCURSAL s ON s.COD_SUC = '${COD_SUC_PRINCIPAL}'
         WHERE dd.ID_FAB IN (SELECT ID_FAB FROM productos_fab)
           AND dd.CANTIDAD ${regContado} > 0
 
@@ -749,7 +759,8 @@ export class ProductosService {
           ddc.CANTIDAD            as entrada,
           0                       as salida,
           0                       as existencia,
-          '${COD_SUC_PRINCIPAL}'   as codSucFiltro,
+          -- vuelve al almacén del crédito (los créditos legacy guardan su sucursal)
+          ISNULL(cr.COD_SUC, '${COD_SUC_PRINCIPAL}') as codSucFiltro,
           CAST(NULL AS VARCHAR(50)) as sucursal,  -- no hay otro almacén
           ISNULL(u.NOM_USU + ' ' + u.AP_USU, dvc.COD_USU) as usuario,
           ISNULL(c.RAZON_SOCIAL, c.NOM_CLI + ' ' + c.APE_CLI) as cliente,
@@ -759,7 +770,6 @@ export class ProductosService {
         INNER JOIN PROV_PRO pp ON pp.ID_FAB = ddc.ID_FAB
         INNER JOIN CREDITO cr ON cr.COD_CRE = dvc.COD_CRE
         LEFT JOIN USUARIO u ON u.COD_USU = dvc.COD_USU
-        LEFT JOIN SUCURSAL s ON s.COD_SUC = '${COD_SUC_PRINCIPAL}'
         LEFT JOIN CLIENTE c ON c.cod_cli = cr.COD_CLI
         WHERE ddc.ID_FAB IN (SELECT ID_FAB FROM productos_fab)
           ${regCredito}

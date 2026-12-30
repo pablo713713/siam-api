@@ -3,6 +3,7 @@ import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsInt,
   IsNotEmpty,
   IsOptional,
@@ -31,6 +32,11 @@ export class GenerarReporteDto {
   @IsString({ each: true })
   @Length(5, 5, { each: true, message: 'Código de almacén no válido' })
   almacenes: string[];
+
+  /** Solo productos con TOTAL > 0 en los almacenes elegidos. */
+  @IsOptional()
+  @IsBoolean()
+  solo_con_existencia?: boolean;
 }
 
 export class ModAutoDto {
@@ -45,13 +51,18 @@ export class ModAutoDto {
 
 const FECHA = /^\d{4}-\d{2}-\d{2}$/;
 
-/** Reporte 3 (clasificación): ventas de MOTOR ZONE en un período. */
+/** Reporte 3 (clasificación): ventas de una sucursal (por defecto MOTOR ZONE) en un período. */
 export class ClasificacionDto extends GenerarReporteDto {
   @Matches(FECHA, { message: 'Fecha de inicio no válida' })
   desde: string;
 
   @Matches(FECHA, { message: 'Fecha de fin no válida' })
   hasta: string;
+
+  @IsOptional()
+  @IsString()
+  @Length(5, 5, { message: 'Código de sucursal no válido' })
+  cod_suc_ventas?: string;
 }
 
 /** Reporte guardado: filtros, almacenes y el MOD AUTO de cada producto. */
@@ -64,6 +75,12 @@ export class GuardarReporteDto extends GenerarReporteDto {
   @IsOptional()
   @Matches(FECHA, { message: 'Fecha de fin no válida' })
   clasif_hasta?: string;
+
+  // Sucursal de ventas de la clasificación (null = MOTOR ZONE)
+  @IsOptional()
+  @IsString()
+  @Length(5, 5, { message: 'Código de sucursal no válido' })
+  clasif_cod_suc?: string;
 
   @IsString()
   @IsNotEmpty({ message: 'Ponga un nombre al reporte' })

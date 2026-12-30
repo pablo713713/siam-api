@@ -18,6 +18,7 @@ import { UsuariosService, type Firmante } from '../usuarios/usuarios.service';
 import { AutorizacionPrecioDto } from './dto/autorizacion-precio.dto';
 import { RevisarVentaDto } from './dto/revisar-venta.dto';
 import { COD_SUC_PRINCIPAL as COD_SUC_MOTORZONE } from '../almacenes/almacenes.constants';
+import { conAlmacenVenta, registrarAlmacenVenta, sqlAlmacenVenta } from './almacen-venta';
 
 /** Marca de revisión en la descripción de auditoría de la venta. */
 const MARCA_REVISION = '-revisado por:';
@@ -273,6 +274,9 @@ export class VentasService {
       'CO', totalFinal, 'N', fecha, 0,
     ]);
 
+    // VENTA no guarda el almacén: se anota de dónde sale el stock (bloque 21)
+    await registrarAlmacenVenta(queryRunner, cod_venta, COD_SUC_MOTORZONE);
+
     // Insertar items y descontar stock
     for (let i = 0; i < v.items.length; i++) {
       const item = v.items[i];
@@ -479,11 +483,15 @@ export class VentasService {
       c.NOM_CLI    as nomCliente,
       c.APE_CLI    as apeCliente,
       c.RAZON_SOCIAL as razonSocial,
-      c.NUM_CI_NIT as numCiNit
+      c.NUM_CI_NIT as numCiNit,
+      sa.COD_SUC   as codSucVenta,
+      sa.NOM_SUC   as nomSucVenta
     FROM VENTA v
     INNER JOIN USUARIO u ON u.COD_USU = v.COD_USU
     INNER JOIN SUCURSAL ue ON ue.COD_SUC = u.COD_SUC
     LEFT JOIN CLIENTE c ON c.cod_cli = v.COD_CLI
+    -- almacén del que salió la venta (SIAM o sucursal del vendedor en el legacy)
+    LEFT JOIN SUCURSAL sa ON sa.COD_SUC = ${sqlAlmacenVenta('v', await conAlmacenVenta(this.dataSource))}
     LEFT JOIN (
       SELECT COD_VENTA, SUM(TOTAL) as TOTAL_DEV
       FROM DET_DEVOLUCION
