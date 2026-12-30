@@ -1,3 +1,4 @@
+import { ROL_CREDITOS } from '../roles/roles-sistema';
 import {
   Controller,
   Get,
@@ -110,7 +111,9 @@ export class AlmacenesController {
     return res;
   }
 
-  @Roles('Administrador')
+  // Lista de almacenes de la empresa (solo nombres): también para Créditos, que
+  // elige el almacén de reingreso en las devoluciones
+  @Roles('Administrador', ROL_CREDITOS)
   @Get()
   findAll(@CodEmp() cod_emp: string) {
     return this.almacenesService.findAll(cod_emp);

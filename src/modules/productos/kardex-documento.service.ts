@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { listarRegistroDevoluciones } from '../devoluciones/registro-devolucion';
+import { conAlmacenVenta, sqlAlmacenVenta } from '../ventas/almacen-venta';
 import {
   COD_SUC_PRINCIPAL,
   NOM_SUC_PRINCIPAL,
@@ -75,11 +76,14 @@ export class KardexDocumentoService {
       SELECT v.COD_VENTA as codigo, v.FECHA as fecha, v.ESTADO as estado, v.TOTAL as total,
              v.DESC_PROF as descuento, v.OBS as obs, v.FACTURA as factura, v.TIPO_VENTA as tipoVenta,
              v.COD_USU as codUsu, ${NOMBRE('u')} as nomUsu,
-             c.cod_cli as codCli, ${NOMBRE_CLIENTE} as nomCli, c.NUM_CI_NIT as ciNit
+             c.cod_cli as codCli, ${NOMBRE_CLIENTE} as nomCli, c.NUM_CI_NIT as ciNit,
+             sa.COD_SUC as codSucVenta, sa.NOM_SUC as nomSucVenta
       FROM VENTA v
       INNER JOIN USUARIO u ON u.COD_USU = v.COD_USU
       INNER JOIN SUCURSAL s ON s.COD_SUC = u.COD_SUC
       LEFT JOIN CLIENTE c ON c.cod_cli = v.COD_CLI
+      -- almacén del que salió la venta (SIAM o sucursal del vendedor en el legacy)
+      LEFT JOIN SUCURSAL sa ON sa.COD_SUC = ${sqlAlmacenVenta('v', await conAlmacenVenta(this.dataSource))}
       WHERE v.COD_VENTA = @0 AND s.COD_EMP = @1
     `, [cod, cod_emp]);
     const v = filas[0] ?? this.noEncontrado(`Venta ${cod}`);
@@ -103,7 +107,9 @@ export class KardexDocumentoService {
       tipo: 'VENTA', codigo: v.codigo, fecha: v.fecha, estado: estados[v.estado] ?? v.estado,
       usuario: { codUsu: v.codUsu, nombre: v.nomUsu },
       cliente: v.codCli != null ? { codCli: Number(v.codCli), nombre: v.nomCli, ciNit: v.ciNit } : null,
-      destino: { codSuc: COD_SUC_PRINCIPAL, nomSuc: NOM_SUC_PRINCIPAL },
+      destino: v.codSucVenta
+        ? { codSuc: v.codSucVenta, nomSuc: v.nomSucVenta }
+        : { codSuc: COD_SUC_PRINCIPAL, nomSuc: NOM_SUC_PRINCIPAL },
       obs: v.obs || null,
       datos: [
         { etiqueta: 'Tipo', valor: 'Venta al contado' },

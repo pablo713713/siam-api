@@ -43,6 +43,8 @@
     18. Reportes de existencias: rol "Reportes" y reportes guardados
     19. Revisiones pendientes de las preventas
     20. Reporte de clasificación: período guardado en los reportes
+    21. SISTEMA_VENTA_ALMACEN (de qué almacén salió cada venta hecha en SIAM)
+    22. Reportes: "solo productos con existencia" y sucursal de ventas de la clasificación
    ============================================================================= */
 
 /* =============================================================================
@@ -839,4 +841,57 @@ IF COL_LENGTH('dbo.SISTEMA_REPORTE', 'CLASIF_DESDE') IS NULL
 GO
 IF COL_LENGTH('dbo.SISTEMA_REPORTE', 'CLASIF_HASTA') IS NULL
     ALTER TABLE dbo.SISTEMA_REPORTE ADD CLASIF_HASTA DATE NULL;
+GO
+
+/* =============================================================================
+   21. SISTEMA_VENTA_ALMACEN
+   La tabla VENTA (legacy) no guarda el almacén y contiene las ventas de toda la
+   empresa. SIAM anota aquí el almacén del que descontó el stock de cada venta que
+   hace (hoy siempre MOTOR ZONE). Las ventas del sistema legacy se ubican por la
+   sucursal del vendedor (USUARIO.COD_SUC): el legacy crea un usuario por sucursal.
+   Al crearla se cargan las ventas que SIAM ya hizo: las que tienen registro en la
+   auditoría de SIAM y las preventas (P), que solo existen en SIAM.
+   ============================================================================= */
+
+IF OBJECT_ID('dbo.SISTEMA_VENTA_ALMACEN', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.SISTEMA_VENTA_ALMACEN (
+        COD_VENTA   VARCHAR(18)   NOT NULL,
+        COD_SUC     VARCHAR(5)    NOT NULL,
+        CREADO      DATETIME2(0)  NOT NULL
+            CONSTRAINT DF_SVA_CREADO DEFAULT (DATEADD(HOUR, -4, SYSUTCDATETIME())),
+
+        CONSTRAINT PK_SISTEMA_VENTA_ALMACEN PRIMARY KEY (COD_VENTA),
+        CONSTRAINT FK_SVA_SUCURSAL FOREIGN KEY (COD_SUC) REFERENCES dbo.SUCURSAL (COD_SUC)
+    );
+
+    CREATE INDEX IX_SVA_SUC ON dbo.SISTEMA_VENTA_ALMACEN (COD_SUC);
+
+    -- Ventas ya hechas en SIAM: todas descontaron de MOTOR ZONE (00011)
+    INSERT INTO dbo.SISTEMA_VENTA_ALMACEN (COD_VENTA, COD_SUC)
+    SELECT v.COD_VENTA, '00011'
+    FROM dbo.VENTA v
+    WHERE v.ESTADO = 'P'
+       OR (OBJECT_ID('dbo.SISTEMA_AUDITORIA', 'U') IS NOT NULL
+           AND EXISTS (SELECT 1 FROM dbo.SISTEMA_AUDITORIA a
+                       WHERE a.MODULO = 'VENTA' AND a.DOCUMENTO = v.COD_VENTA))
+       OR (OBJECT_ID('dbo.SISTEMA_VENTA_REVISION', 'U') IS NOT NULL
+           AND EXISTS (SELECT 1 FROM dbo.SISTEMA_VENTA_REVISION r WHERE r.COD_VENTA = v.COD_VENTA));
+END
+GO
+
+/* =============================================================================
+   22. Reportes de existencias
+   - SOLO_CON_EXISTENCIA: el reporte lista solo productos con TOTAL > 0 en los
+     almacenes elegidos.
+   - CLASIF_COD_SUC: sucursal cuyas ventas calcula la clasificación (reporte 3).
+     NULL = MOTOR ZONE.
+   ============================================================================= */
+
+IF COL_LENGTH('dbo.SISTEMA_REPORTE', 'SOLO_CON_EXISTENCIA') IS NULL
+    ALTER TABLE dbo.SISTEMA_REPORTE ADD SOLO_CON_EXISTENCIA BIT NOT NULL
+        CONSTRAINT DF_SRE_SOLO_EXIST DEFAULT (0);
+GO
+IF COL_LENGTH('dbo.SISTEMA_REPORTE', 'CLASIF_COD_SUC') IS NULL
+    ALTER TABLE dbo.SISTEMA_REPORTE ADD CLASIF_COD_SUC VARCHAR(5) NULL;
 GO

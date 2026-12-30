@@ -1,3 +1,4 @@
+import { reiniciarCacheAlmacenVenta } from '../ventas/almacen-venta';
 import { BadRequestException } from '@nestjs/common';
 import {
   condicionesFiltro,
@@ -37,7 +38,7 @@ describe('ReporteExistenciasService.generar', () => {
           ]);
         if (sql.includes('CAMBIO_DOLAR_PARALELO'))
           return Promise.resolve([{ tc: 10 }]);
-        if (sql.includes('FROM SUC_PRO_PROV'))
+        if (sql.includes('FROM SUC_PRO_PROV sp'))
           return Promise.resolve([
             { idFab: 1, codSuc: '00012', cantidad: 13 },
             { idFab: 1, codSuc: '00013', cantidad: 14 },
@@ -89,7 +90,10 @@ describe('ReporteExistenciasService.generar', () => {
       total: 0,
       ciffBs: null,
     });
-    const stock = llamadas.find((l) => l.sql.includes('FROM SUC_PRO_PROV'))!;
+    expect(r.soloConExistencia).toBe(false);
+    const prods = llamadas.find((l) => l.sql.includes('TOP ('))!;
+    expect(prods.sql).not.toContain('SUC_PRO_PROV');
+    const stock = llamadas.find((l) => l.sql.includes('FROM SUC_PRO_PROV sp'))!;
     expect(stock.sql).toContain('sp.COD_SUC IN (@3, @4)');
     expect(stock.params).toEqual([
       '001',
@@ -98,6 +102,19 @@ describe('ReporteExistenciasService.generar', () => {
       '00012',
       '00013',
     ]);
+  });
+
+  it('"solo con existencia" filtra en el SQL por TOTAL > 0 en los almacenes elegidos', async () => {
+    const { service, llamadas } = armar();
+    const r = await service.generar('001', {
+      cod_fab: 'taiho',
+      almacenes: ['00013', '00012'],
+      solo_con_existencia: true,
+    });
+    expect(r.soloConExistencia).toBe(true);
+    const prods = llamadas.find((l) => l.sql.includes('TOP ('))!;
+    expect(prods.sql).toContain('sx.COD_SUC IN (@2, @3)) > 0');
+    expect(prods.params).toEqual(['001', '%taiho%', '00012', '00013']);
   });
 
   it('sin filtros no genera (sería todo el catálogo)', async () => {
@@ -177,6 +194,11 @@ describe('ReporteExistenciasService.clasificacion', () => {
         llamadas.push({ sql, params });
         if (sql.includes('OBJECT_ID'))
           return Promise.resolve([{ ok: conRegistro ? 1 : null }]);
+        if (sql.includes('FROM SUCURSAL s'))
+          return Promise.resolve([
+            { codSuc: '00011', nombre: 'MOTOR ZONE', virtual: 0 },
+            { codSuc: '00013', nombre: 'ROD ZONE', virtual: 0 },
+          ]);
         return Promise.resolve([
           { idFab: 1, ventas: 166, ultimaVenta: '2026-12-20T10:00:00' },
           { idFab: 2, ventas: -2, ultimaVenta: null },
@@ -197,10 +219,14 @@ describe('ReporteExistenciasService.clasificacion', () => {
     hasta: '2026-12-29',
   };
 
+  beforeEach(() => reiniciarCacheAlmacenVenta());
+
   it('suma ventas, créditos y cambios de MOTOR ZONE y resta devoluciones del período', async () => {
     const { service, llamadas } = armar();
     const r = await service.clasificacion('001', dto);
     expect(r.meses).toBe(6);
+    expect(r.codSuc).toBe('00011');
+    expect(r.nomSuc).toBe('MOTOR ZONE');
     expect(r.ventas[1]).toEqual({
       ventas: 166,
       ultimaVenta: '2026-12-20T10:00:00',
@@ -212,9 +238,14 @@ describe('ReporteExistenciasService.clasificacion', () => {
       '%cojinete%',
       '2026-06-30',
       '2026-12-29',
+      '00011',
     ]);
     expect(q.sql).toContain("v.ESTADO IN ('P', 'C', 'D')");
-    expect(q.sql).toContain("ISNULL(cr.COD_SUC, '00011') = '00011'");
+    expect(q.sql).toContain("ISNULL(cr.COD_SUC, '00011') = @5");
+    // el contado se filtra por el almacén de la venta, no se asume MOTOR ZONE
+    expect(q.sql).toContain('SISTEMA_VENTA_ALMACEN');
+    expect(q.sql).toContain('uv.COD_SUC FROM USUARIO uv');
+    expect(q.sql).toContain(') = @5');
     expect(q.sql).toContain('FROM DET_DEVOLUCION dd');
     expect(q.sql).toContain('FROM DET_DEVOLUCION_CREDITO ddc');
     expect(q.sql).toContain("r.MOVIMIENTO = 'DEVUELVE'");
@@ -229,6 +260,24 @@ describe('ReporteExistenciasService.clasificacion', () => {
     await service.clasificacion('001', dto);
     const q = llamadas.find((l) => l.sql.includes('WITH prods'))!;
     expect(q.sql).not.toContain('SISTEMA_DEVOLUCION_REGISTRO');
+  });
+
+  it('calcula las ventas de otra sucursal', async () => {
+    const { service, llamadas } = armar();
+    const r = await service.clasificacion('001', {
+      ...dto,
+      cod_suc_ventas: '00013',
+    });
+    expect(r.nomSuc).toBe('ROD ZONE');
+    const q = llamadas.find((l) => l.sql.includes('WITH prods'))!;
+    expect(q.params.at(-1)).toBe('00013');
+  });
+
+  it('rechaza una sucursal de otra empresa', async () => {
+    const { service } = armar();
+    await expect(
+      service.clasificacion('001', { ...dto, cod_suc_ventas: '99999' }),
+    ).rejects.toThrow('sucursal');
   });
 
   it('rechaza un período al revés', async () => {
